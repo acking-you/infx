@@ -11,7 +11,7 @@ the native archive checksum, target, and ABI; this crate also checks the revisio
 
 Select `--no-default-features --features build-from-source` for a source build.
 Repository builds use the fx submodule; packaged builds use the included source
-and its `REVISION`. Zig 0.16.0 is acquired and checksum-verified automatically
+and its `REVISION`. Zig 0.17.1 is acquired and checksum-verified automatically
 inside Cargo's build output directory when needed. `ZIG` selects an existing
 compiler; `INFX_OFFLINE=1` disables compiler downloads. Automatic provisioning
 selects the compiler for Cargo's host, while native compilation uses its target.

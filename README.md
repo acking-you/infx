@@ -149,7 +149,7 @@ and checksums before linking. The release library is embedded in the final
 application; it is not loaded from a separately installed fx service.
 
 Source builds are an explicit option. They compile the submodule in a checkout,
-or the bundled source in a packaged crate. They use Zig **0.16.0**, automatically
+or the bundled source in a packaged crate. They use Zig **0.17.1**, automatically
 obtaining the pinned, checksum-verified compiler when it is not already
 available. Downloads and compiler files stay in Cargo's build output directory.
 Set `ZIG` to use an existing compiler, or `INFX_OFFLINE=1` to prohibit compiler

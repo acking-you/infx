@@ -48,7 +48,13 @@ fn main() {
             })
             .canonicalize()
             .expect("fx sources missing: run git submodule update --init --recursive");
-        for entry in ["src", "build.zig", "build.zig.zon"] {
+        for entry in [
+            "src",
+            "build.zig",
+            "build.zig.zon",
+            "build_test_env.zig",
+            "build_cold_blobs.zig",
+        ] {
             println!("cargo:rerun-if-changed={}", source.join(entry).display());
         }
         let revision_file = source.join("REVISION");
@@ -85,10 +91,10 @@ fn main() {
         let version = Command::new(&zig)
             .arg("version")
             .output()
-            .expect("Zig 0.16.0 is required; set ZIG to its executable");
+            .expect("Zig 0.17.1 is required; set ZIG to its executable");
         assert!(
-            version.status.success() && String::from_utf8_lossy(&version.stdout).trim() == "0.16.0",
-            "INFX requires Zig 0.16.0"
+            version.status.success() && String::from_utf8_lossy(&version.stdout).trim() == "0.17.1",
+            "INFX requires Zig 0.17.1"
         );
         let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
         let prefix = out.join("native");
