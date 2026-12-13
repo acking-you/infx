@@ -131,7 +131,7 @@ early and may change in future 0.x releases. Use `infx = "0.1.0"` in a Rust
 application, or install the CLI with `cargo install infx --locked`.
 
 Default builds require Rust 1.85 or newer and the platform linker. They use
-precompiled static libraries from **fx v0.0.20**, selected by Cargo's target.
+precompiled static libraries from **fx v0.0.21**, selected by Cargo's target.
 No Zig compiler, fx executable, or build-time download script is needed by a
 packaged dependency. Cargo downloads and caches the platform crate along with
 ordinary dependencies; after dependencies are prepared, builds can run offline.

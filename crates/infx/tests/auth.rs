@@ -43,6 +43,7 @@ impl OAuthFixture {
             .native_tools(false)
             .env("FX_E2E_CHATGPT_ISSUER_URL", &self.url)
             .env("FX_E2E_CHATGPT_TOKEN_URL", format!("{}/token", self.url))
+            .env("FX_E2E_CHATGPT_REVOKE_URL", format!("{}/revoke", self.url))
             .env(
                 "FX_E2E_OPENAI_CODEX_MODELS_URL",
                 format!("{}/codex/models", self.url),
