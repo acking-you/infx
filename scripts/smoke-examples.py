@@ -206,7 +206,7 @@ def notebook(binary, root, environment, server):
     assert f"Session: {session}" in second.stderr, second.stderr
     assert "Read launch.md and summarize the launch." in json.dumps(server.requests[-1]["input"])
     assert "Maya" in second.stdout, second.stdout
-    assert (Path(environment["INFX_STATE_DIR"]) / ".fx/sessions" / session / "session.json").is_file()
+    assert (Path(environment["INFX_STATE_DIR"]) / ".fx/sessions/v2" / session / "log.jsonl").is_file()
     print(first.stdout.strip())
     print(first.stderr.strip())
     print("Notebook passed: Markdown input, native Rust tool round trip, streamed answer, process restart, saved conversation.")
