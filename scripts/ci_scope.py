@@ -78,6 +78,10 @@ def classify(path: str) -> tuple[str, ...]:
         return ()
     if _matches(path, SOURCE):
         return JOBS
+    # A crate's manifest wires its features, and only the source job builds
+    # with `build-from-source`.
+    if path.startswith("crates/") and path.endswith("/Cargo.toml"):
+        return JOBS
     if _matches(path, RUST):
         return ("native", "packages")
     if _matches(path, PACKAGING):
@@ -232,6 +236,7 @@ def self_test() -> int:
         "AGENTS.md": (),
         "scripts/verify-registry.py": (),
         "crates/infx/src/lib.rs": ("native", "packages"),
+        "crates/infx/Cargo.toml": JOBS,
         "examples/notebook/src/main.rs": ("native", "packages"),
         "README.md": ("native", "packages"),
         "crates/infx-sys/build.rs": JOBS,

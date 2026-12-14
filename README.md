@@ -431,7 +431,7 @@ and source builds. Linux x86_64 and Windows check the minimum Rust version.
 Every push runs CI. On a branch other than `main` it runs only the jobs the
 change needs (`scripts/ci_scope.py`): documentation runs nothing, a Rust change
 runs the native matrix and the package check, and the slower source builds run
-only when `vendor/fx` or `crates/infx-sys` changes. A push to `main`, a manual
+only when `vendor/fx`, `crates/infx-sys` or a crate's `Cargo.toml` changes. A push to `main`, a manual
 run and a change to CI or to `Cargo.toml`/`Cargo.lock` run everything.
 The fx feature branch also runs its own Full CI and packaged C ABI smoke tests.
 
