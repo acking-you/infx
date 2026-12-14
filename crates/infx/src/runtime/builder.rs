@@ -1,0 +1,175 @@
+//! Configures and starts a native engine.
+
+use super::{
+    Harness, Inner, Provider,
+    transport::{read_loop, write_loop},
+};
+use crate::{
+    Error, Result,
+    tool::{ClientHandler, DefaultHandler, Tool},
+};
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::{Arc, Mutex, Weak, atomic::AtomicU64},
+};
+use tokio::sync::{broadcast, watch};
+
+pub struct Builder {
+    workspace: PathBuf,
+    state_dir: Option<PathBuf>,
+    model: Option<String>,
+    provider: Provider,
+    api_key: Option<String>,
+    base_url: Option<String>,
+    instructions: Option<String>,
+    native_tools: bool,
+    environment: HashMap<String, String>,
+    tools: Vec<Arc<dyn Tool>>,
+    handler: Arc<dyn ClientHandler>,
+}
+
+impl Builder {
+    pub fn new(workspace: impl Into<PathBuf>) -> Self {
+        Self {
+            workspace: workspace.into(),
+            state_dir: None,
+            model: None,
+            provider: Provider::Gateway,
+            api_key: None,
+            base_url: None,
+            instructions: None,
+            native_tools: true,
+            environment: HashMap::new(),
+            tools: Vec::new(),
+            handler: Arc::new(DefaultHandler),
+        }
+    }
+    pub fn state_dir(mut self, path: impl Into<PathBuf>) -> Self {
+        self.state_dir = Some(path.into());
+        self
+    }
+    pub fn model(mut self, model: impl Into<String>) -> Self {
+        self.model = Some(model.into());
+        self
+    }
+    pub fn provider(mut self, provider: Provider) -> Self {
+        self.provider = provider;
+        self
+    }
+    /// The BYOK key for the `gateway` provider. A pair saved in this state
+    /// directory by [`Harness::configure_provider`](crate::Harness::configure_provider)
+    /// wins over this key and [`Builder::base_url`]; `logout(Provider::Gateway)`
+    /// removes the saved pair.
+    pub fn api_key(mut self, key: impl Into<String>) -> Self {
+        self.api_key = Some(key.into());
+        self
+    }
+    /// A Responses-compatible base URL; provider credentials remain instance-local.
+    /// Like [`Builder::api_key`], it gives way to a pair saved by `configure_provider`.
+    pub fn base_url(mut self, url: impl Into<String>) -> Self {
+        self.base_url = Some(url.into());
+        self
+    }
+    pub fn instructions(mut self, instructions: impl Into<String>) -> Self {
+        self.instructions = Some(instructions.into());
+        self
+    }
+    pub fn native_tools(mut self, enabled: bool) -> Self {
+        self.native_tools = enabled;
+        self
+    }
+    /// Explicit per-instance environment override. Never changes the host environment.
+    pub fn env(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+        self.environment.insert(name.into(), value.into());
+        self
+    }
+    pub fn tool(mut self, tool: impl Tool) -> Self {
+        self.tools.push(Arc::new(tool));
+        self
+    }
+    pub fn client_handler(mut self, handler: impl ClientHandler) -> Self {
+        self.handler = Arc::new(handler);
+        self
+    }
+
+    /// Starts a native engine inside this process. Requires a Tokio runtime.
+    pub async fn build(self) -> Result<Harness> {
+        let workspace = self.workspace.canonicalize()?;
+        if !workspace.is_dir() {
+            return Err(Error::Invalid("workspace must be a directory".into()));
+        }
+        let temporary = if self.state_dir.is_none() {
+            Some(Arc::new(tempfile::tempdir()?))
+        } else {
+            None
+        };
+        let home = self
+            .state_dir
+            .as_deref()
+            .unwrap_or_else(|| temporary.as_ref().unwrap().path());
+        std::fs::create_dir_all(home)?;
+        let home = home.canonicalize()?;
+        let specs: Vec<_> = self.tools.iter().map(|tool| tool.spec()).collect();
+        let tools = specs
+            .iter()
+            .zip(self.tools)
+            .map(|(spec, tool)| (spec.name.clone(), tool))
+            .collect();
+        let config = serde_json::to_vec(&json!({
+            "home": home, "workspace_root": workspace, "model": self.model,
+            "provider": self.provider, "api_key": self.api_key, "responses_base_url": self.base_url,
+            "instructions": self.instructions, "native_tools": self.native_tools, "tools": specs,
+            "environment": self.environment.into_iter().map(|(key,value)| json!({"key":key,"value":value})).collect::<Vec<_>>()
+        }))?;
+        let native = Arc::new(infx_sys::Runtime::new(&config)?);
+        let (events, _) = broadcast::channel(512);
+        let (closed, _) = watch::channel(false);
+        let (turn_changed, _) = watch::channel(0);
+        let reader_temporary = temporary.clone();
+        // One thread writes every frame, in order. A write can wait while
+        // fx's input queue is full, and that wait must never hold a lock,
+        // stall a Tokio worker, or stop the reader that lets fx go on.
+        let (writer, outgoing) = std::sync::mpsc::channel();
+        let writer_native = native.clone();
+        let writer_inner = Arc::new(std::sync::OnceLock::<Weak<Inner>>::new());
+        let writer_link = writer_inner.clone();
+        std::thread::Builder::new()
+            .name("infx-writer".into())
+            .spawn(move || write_loop(writer_native, outgoing, writer_link))?;
+        let inner = Arc::new(Inner {
+            native: native.clone(),
+            writer,
+            pending: Mutex::new(HashMap::new()),
+            next_id: AtomicU64::new(1),
+            sequence: AtomicU64::new(1),
+            events,
+            closed,
+            tools,
+            handler: self.handler,
+            active: Mutex::new(None),
+            turn_changed,
+            initialized: Mutex::new(Value::Null),
+            workspace,
+            home,
+            _temporary: temporary,
+        });
+        let weak = Arc::downgrade(&inner);
+        let _ = writer_inner.set(weak.clone());
+        let executor = tokio::runtime::Handle::current();
+        std::thread::Builder::new()
+            .name("infx-events".into())
+            .spawn(move || {
+                read_loop(native, weak, executor);
+                drop(reader_temporary);
+            })?;
+        let harness = Harness(inner);
+        let mut initialized = harness.request("initialize", json!({"protocolVersion":1,"clientCapabilities":{},"clientInfo":{"name":"infx","version":env!("CARGO_PKG_VERSION")}})).await?;
+        initialized["agentInfo"] =
+            json!({"name":"infx","title":"INFX","version":env!("CARGO_PKG_VERSION")});
+        initialized["_meta"]["infx"] = json!({"nativeRevision":infx_sys::revision(),"sharedRuntime":true,"listener":"loopback-tcp"});
+        *harness.0.initialized.lock().unwrap() = initialized;
+        Ok(harness)
+    }
+}

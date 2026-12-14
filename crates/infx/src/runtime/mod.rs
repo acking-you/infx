@@ -1,0 +1,323 @@
+//! The shared harness: one native engine, its pending requests, the active
+//! turn, and the event stream. `builder` starts the engine and `transport`
+//! moves frames between it and the harness.
+
+mod builder;
+mod transport;
+
+pub use builder::Builder;
+use transport::{queue, send};
+
+use crate::{
+    Error, Result,
+    tool::{ClientHandler, Tool},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
+};
+use tokio::sync::{broadcast, oneshot, watch};
+
+/// The largest frame fx reads (`Reader.frame_resource_byte_limit`, 8 MiB).
+pub(crate) const MAX_FRAME: usize = 8 * 1024 * 1024;
+/// The largest frame infx reads back. fx passes an oversize frame on in
+/// pieces instead of failing, so a reply can be larger than what fx reads.
+pub(crate) const MAX_OUTPUT_FRAME: usize = 64 * 1024 * 1024;
+const MAX_PENDING: usize = 128;
+type Pending = HashMap<u64, oneshot::Sender<Result<Value>>>;
+
+/// A frame for the writer thread, with a channel for the write's result when
+/// the sender waits for it.
+struct Outgoing {
+    frame: Vec<u8>,
+    written: Option<oneshot::Sender<Result<()>>>,
+    /// The id of a prompt frame, so a write that fails can free its slot.
+    prompt: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Provider {
+    #[default]
+    Gateway,
+    Codex,
+    Grok,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Event {
+    pub sequence: u64,
+    pub method: String,
+    pub params: Value,
+}
+
+pub struct Events {
+    receiver: broadcast::Receiver<Event>,
+    closed: watch::Receiver<bool>,
+}
+impl Events {
+    /// Returns the next queued event without waiting.
+    pub fn try_recv(&mut self) -> Result<Option<Event>> {
+        match self.receiver.try_recv() {
+            Ok(event) => Ok(Some(event)),
+            Err(broadcast::error::TryRecvError::Empty) if !*self.closed.borrow() => Ok(None),
+            Err(broadcast::error::TryRecvError::Lagged(n)) => Err(Error::Lagged(n)),
+            Err(_) => Err(Error::Closed),
+        }
+    }
+    /// Slow subscribers get an explicit gap error and can continue receiving.
+    pub async fn recv(&mut self) -> Result<Event> {
+        if let Some(event) = self.try_recv()? {
+            return Ok(event);
+        }
+        let received = tokio::select! {
+            event = self.receiver.recv() => Some(event.map_err(|error| match error {
+                broadcast::error::RecvError::Closed => Error::Closed,
+                broadcast::error::RecvError::Lagged(n) => Error::Lagged(n),
+            })),
+            _ = self.closed.wait_for(|closed| *closed) => None,
+        };
+        received.unwrap_or_else(|| self.try_recv()?.ok_or(Error::Closed))
+    }
+}
+
+struct Active {
+    id: u64,
+    session_id: String,
+    handler: Arc<dyn ClientHandler>,
+    /// The prompt's future was dropped and its cancel queued; fx still runs
+    /// the turn until it replies to the prompt, and refuses a new one.
+    draining: bool,
+}
+
+/// How long a new prompt waits for a cancelled turn to end in fx.
+const DRAIN_WAIT: Duration = Duration::from_secs(30);
+
+pub(crate) struct Inner {
+    native: Arc<infx_sys::Runtime>,
+    writer: std::sync::mpsc::Sender<Outgoing>,
+    pending: Mutex<Pending>,
+    next_id: AtomicU64,
+    sequence: AtomicU64,
+    events: broadcast::Sender<Event>,
+    closed: watch::Sender<bool>,
+    tools: HashMap<String, Arc<dyn Tool>>,
+    handler: Arc<dyn ClientHandler>,
+    active: Mutex<Option<Active>>,
+    turn_changed: watch::Sender<u64>,
+    initialized: Mutex<Value>,
+    workspace: PathBuf,
+    home: PathBuf,
+    _temporary: Option<Arc<tempfile::TempDir>>,
+}
+impl Drop for Inner {
+    fn drop(&mut self) {
+        self.native.close();
+    }
+}
+
+/// Cheap clones share one native engine, loaded session, and provider state.
+#[derive(Clone)]
+pub struct Harness(pub(crate) Arc<Inner>);
+impl Harness {
+    pub fn builder(workspace: impl Into<PathBuf>) -> Builder {
+        Builder::new(workspace)
+    }
+    pub fn subscribe(&self) -> Events {
+        Events {
+            receiver: self.0.events.subscribe(),
+            closed: self.0.closed.subscribe(),
+        }
+    }
+    pub fn workspace(&self) -> &Path {
+        &self.0.workspace
+    }
+    pub fn state_dir(&self) -> &Path {
+        &self.0.home
+    }
+    pub fn capabilities(&self) -> Value {
+        self.0.initialized.lock().unwrap().clone()
+    }
+    pub fn native_revision(&self) -> &'static str {
+        infx_sys::revision()
+    }
+    pub(crate) fn closed(&self) -> watch::Receiver<bool> {
+        self.0.closed.subscribe()
+    }
+
+    /// Calls any fx ACP control method. Parameters and replies retain the native
+    /// protocol shape, so new native capabilities do not require a Rust release.
+    /// Dropping a prompt future cancels that turn; other submitted operations
+    /// may still finish. Control requests time out after 60 seconds.
+    pub async fn request(&self, method: &str, params: Value) -> Result<Value> {
+        self.request_from(method, params, None, None).await
+    }
+
+    /// `queued` is dropped once the request's frame is queued or the request
+    /// has failed, so a caller can keep later frames behind it.
+    pub(crate) async fn request_from(
+        &self,
+        method: &str,
+        params: Value,
+        handler: Option<Arc<dyn ClientHandler>>,
+        queued: Option<oneshot::Sender<()>>,
+    ) -> Result<Value> {
+        if *self.0.closed.borrow() {
+            return Err(Error::Closed);
+        }
+        let id = self.0.next_id.fetch_add(1, Ordering::Relaxed);
+        let (tx, rx) = oneshot::channel();
+        {
+            let mut pending = self.0.pending.lock().unwrap();
+            if pending.len() >= MAX_PENDING {
+                return Err(Error::Busy);
+            }
+            pending.insert(id, tx);
+        }
+        let mut guard = RequestGuard {
+            inner: &self.0,
+            id,
+            turn: false,
+            complete: false,
+        };
+        if method == "session/prompt" {
+            // A prompt dropped just before is still ending in fx, which
+            // refuses a new prompt until then, so wait for its reply.
+            let mut changed = self.0.turn_changed.subscribe();
+            let mut closed = self.0.closed.subscribe();
+            let deadline = tokio::time::Instant::now() + DRAIN_WAIT;
+            loop {
+                {
+                    let mut active = self.0.active.lock().unwrap();
+                    match active.as_ref() {
+                        None => {
+                            *active = Some(Active {
+                                id,
+                                session_id: params["sessionId"].as_str().unwrap_or_default().into(),
+                                handler: handler.unwrap_or_else(|| self.0.handler.clone()),
+                                draining: false,
+                            });
+                            self.0.turn_changed.send_replace(id);
+                            guard.turn = true;
+                            break;
+                        }
+                        Some(turn) if !turn.draining => return Err(Error::Busy),
+                        Some(_) => {}
+                    }
+                }
+                tokio::select! {
+                    changed = tokio::time::timeout_at(deadline, changed.changed()) => match changed {
+                        Ok(Ok(())) => {}
+                        Ok(Err(_)) => return Err(Error::Closed),
+                        Err(_) => return Err(Error::Busy),
+                    },
+                    _ = closed.wait_for(|done| *done) => return Err(Error::Closed),
+                }
+            }
+        }
+        let (written, write_result) = oneshot::channel();
+        let queued_frame = queue(
+            &self.0,
+            &json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}),
+            Some(written),
+            guard.turn.then_some(id),
+        );
+        drop(queued);
+        if let Err(error) = queued_frame {
+            // fx never saw the prompt, so there is nothing to cancel.
+            guard.complete = true;
+            return Err(error);
+        }
+        let reply = async {
+            write_result.await.unwrap_or(Err(Error::Closed))?;
+            rx.await.map_err(|_| Error::Closed)?
+        };
+        // A control request's 60 s include the wait for fx to take the frame.
+        let result = if guard.turn {
+            reply.await
+        } else {
+            tokio::time::timeout(Duration::from_secs(60), reply)
+                .await
+                .map_err(|_| Error::Timeout)?
+        };
+        // A prompt whose write failed or that fx answered needs no cancel.
+        guard.complete = true;
+        result
+    }
+
+    /// Queues a notification. `Ok` means it is queued in order behind earlier
+    /// frames, not that fx has read it yet.
+    pub fn notify(&self, method: &str, params: Value) -> Result<()> {
+        send(
+            &self.0,
+            &json!({"jsonrpc":"2.0","method":method,"params":params}),
+        )
+    }
+
+    /// Cancels work and waits for the engine's output channel to finish.
+    /// All clones become closed. Native workers are joined when handles drop.
+    pub async fn shutdown(&self) -> Result<()> {
+        let mut closed = self.0.closed.subscribe();
+        self.0.native.close();
+        closed
+            .wait_for(|done| *done)
+            .await
+            .map_err(|_| Error::Closed)?;
+        if self.0.native.exit_code() == 0 {
+            Ok(())
+        } else {
+            Err(Error::Invalid("native engine exited with an error".into()))
+        }
+    }
+}
+
+struct RequestGuard<'a> {
+    inner: &'a Inner,
+    id: u64,
+    turn: bool,
+    complete: bool,
+}
+impl Drop for RequestGuard<'_> {
+    fn drop(&mut self) {
+        if !self.turn {
+            self.inner.pending.lock().unwrap().remove(&self.id);
+            return;
+        }
+        // Locks go `active` then `pending`, as in the reader, so a reply is
+        // either already taken from `pending` (the turn is over) or will find
+        // the slot draining and free it.
+        let mut active = self.inner.active.lock().unwrap();
+        let answered = self
+            .inner
+            .pending
+            .lock()
+            .unwrap()
+            .remove(&self.id)
+            .is_none();
+        // Queueing never waits, so the cancel goes out while the turn
+        // still holds the slot: a later prompt on the same session is
+        // queued after it and is not the turn it cancels.
+        if active.as_ref().is_some_and(|turn| turn.id == self.id) {
+            if self.complete || answered {
+                active.take();
+            } else {
+                // fx still runs the turn until it answers the prompt; the
+                // reader frees the slot then.
+                let turn = active.as_mut().unwrap();
+                turn.draining = true;
+                let _ = send(
+                    self.inner,
+                    &json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":turn.session_id}}),
+                );
+            }
+            self.inner.turn_changed.send_replace(0);
+        }
+    }
+}

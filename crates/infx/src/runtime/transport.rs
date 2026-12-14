@@ -1,0 +1,248 @@
+//! Moves frames between the harness and the native engine: one writer
+//! thread, one reader thread, and the dispatch of what fx sends back.
+
+use super::{Event, Inner, MAX_FRAME, MAX_OUTPUT_FRAME, Outgoing};
+use crate::{Error, Result, RpcError};
+use serde_json::{Value, json};
+use std::{
+    sync::{Arc, Weak, atomic::Ordering},
+    time::Duration,
+};
+use tokio::sync::oneshot;
+
+/// Queues a frame for the writer thread without waiting for fx to take it.
+pub(super) fn send(inner: &Inner, value: &Value) -> Result<()> {
+    queue(inner, value, None, None)
+}
+
+pub(super) fn queue(
+    inner: &Inner,
+    value: &Value,
+    written: Option<oneshot::Sender<Result<()>>>,
+    prompt: Option<u64>,
+) -> Result<()> {
+    let mut frame = serde_json::to_vec(value)?;
+    if frame.len() > MAX_FRAME {
+        return Err(Error::Invalid("ACP frame exceeds 8 MiB".into()));
+    }
+    frame.push(b'\n');
+    inner
+        .writer
+        .send(Outgoing {
+            frame,
+            written,
+            prompt,
+        })
+        .map_err(|_| Error::Closed)
+}
+
+/// fx's `FX_CLOSED`: fx takes no more input.
+const CLOSED: i32 = 3;
+
+pub(super) fn write_loop(
+    native: Arc<infx_sys::Runtime>,
+    outgoing: std::sync::mpsc::Receiver<Outgoing>,
+    inner: Arc<std::sync::OnceLock<Weak<Inner>>>,
+) {
+    for Outgoing {
+        frame,
+        written,
+        prompt,
+    } in outgoing
+    {
+        let result = write_frame(&native, &frame);
+        let closed = matches!(&result, Err(error) if error.code == CLOSED);
+        if let (Err(_), Some(id)) = (&result, prompt) {
+            // fx never got this prompt, so a dropped turn waiting on its
+            // answer is over.
+            if let Some(inner) = inner.get().and_then(Weak::upgrade) {
+                let mut active = inner.active.lock().unwrap();
+                if active
+                    .as_ref()
+                    .is_some_and(|turn| turn.draining && turn.id == id)
+                {
+                    active.take();
+                    inner.turn_changed.send_replace(0);
+                }
+                // A prompt dropped after this point then finds no answer to
+                // wait for and frees its own slot (`active`, then `pending`).
+                inner.pending.lock().unwrap().remove(&id);
+            }
+        }
+        if let Some(written) = written {
+            let _ = written.send(result.map_err(Error::from));
+        }
+        if closed {
+            // Dropping the receiver makes every later send fail as closed.
+            break;
+        }
+    }
+}
+
+/// fx's `FX_BACKPRESSURE`: its input queue has no room for the frame yet.
+const BACKPRESSURE: i32 = 4;
+
+/// Writes a whole frame. fx takes all of a write or none of it, so a frame
+/// it has no room for yet is written again once it has read some input.
+/// The writer thread waits as long as fx is open: nothing else would settle
+/// a reply or cancel that was dropped, and closing fx ends the wait.
+fn write_frame(
+    native: &infx_sys::Runtime,
+    frame: &[u8],
+) -> std::result::Result<(), infx_sys::Error> {
+    let mut pause = Duration::from_millis(1);
+    loop {
+        match native.write(frame) {
+            Err(error) if error.code == BACKPRESSURE => {
+                std::thread::sleep(pause);
+                pause = (pause * 2).min(Duration::from_millis(50));
+            }
+            result => return result,
+        }
+    }
+}
+
+pub(super) fn read_loop(
+    native: Arc<infx_sys::Runtime>,
+    weak: Weak<Inner>,
+    executor: tokio::runtime::Handle,
+) {
+    let mut buffer = [0; 8192];
+    let mut frame = Vec::new();
+    'read: loop {
+        let count = match native.read(&mut buffer) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => n,
+        };
+        for byte in &buffer[..count] {
+            if *byte == b'\n' {
+                if frame.is_empty() {
+                    continue;
+                }
+                let message = match serde_json::from_slice::<Value>(&frame) {
+                    Ok(value) => value,
+                    Err(_) => break 'read,
+                };
+                frame.clear();
+                let Some(inner) = weak.upgrade() else {
+                    break 'read;
+                };
+                dispatch(&inner, message, &executor);
+            } else {
+                if frame.len() >= MAX_OUTPUT_FRAME {
+                    break 'read;
+                }
+                frame.push(*byte);
+            }
+        }
+    }
+    native.close();
+    if let Some(inner) = weak.upgrade() {
+        inner.pending.lock().unwrap().clear();
+        inner.closed.send_replace(true);
+    }
+}
+
+fn dispatch(inner: &Arc<Inner>, mut message: Value, executor: &tokio::runtime::Handle) {
+    if let Some(method) = message["method"].as_str().map(str::to_owned) {
+        let params = message["params"].take();
+        if let Some(id) = message.get("id").cloned() {
+            let mut turn_changed = inner.turn_changed.subscribe();
+            // One look at the slot: whether the turn is ending, which turn a
+            // callback belongs to, and its handler must agree.
+            let (turn_id, handler) = {
+                let active = inner.active.lock().unwrap();
+                if active.as_ref().is_some_and(|turn| turn.draining) {
+                    drop(active);
+                    // The host dropped this turn; answer at once so fx can end it.
+                    let _ = send(
+                        inner,
+                        &json!({"jsonrpc":"2.0","id":id,"error":{"code":-32800,"message":"the prompt was cancelled"}}),
+                    );
+                    return;
+                }
+                let turn_id = *turn_changed.borrow_and_update();
+                let handler = active
+                    .as_ref()
+                    .map(|turn| turn.handler.clone())
+                    .unwrap_or_else(|| inner.handler.clone());
+                (turn_id, handler)
+            };
+            let weak = Arc::downgrade(inner);
+            let mut closed = inner.closed.subscribe();
+            let tool = params["name"]
+                .as_str()
+                .and_then(|name| inner.tools.get(name))
+                .cloned();
+            executor.spawn(async move {
+                let work = async move {
+                    if infx_sys::is_host_tool_method(&method) {
+                        let tool = tool.ok_or_else(|| Error::Invalid("host tool is not registered".into()))?;
+                        let output = tool.execute(serde_json::from_value(params)?).await?;
+                        serde_json::to_value(output).map_err(Error::from)
+                    } else { handler.request(method, params).await }
+                };
+                // Isolate host panics while guaranteeing dropped, timed-out,
+                // or cancelled callbacks do not leave detached futures running.
+                let mut task = AbortTask(tokio::spawn(work));
+                let result = tokio::select! {
+                    _ = closed.wait_for(|done| *done) => return,
+                    _ = turn_changed.wait_for(|current| *current != turn_id), if turn_id != 0 => return,
+                    result = tokio::time::timeout(Duration::from_secs(300), &mut task.0) => match result {
+                        Ok(Ok(result)) => result,
+                        Ok(Err(_)) => Err(Error::Invalid("host callback panicked".into())),
+                        Err(_) => Err(Error::Timeout),
+                    }
+                };
+                if let Some(inner) = weak.upgrade() {
+                    let reply = match result {
+                        Ok(value) => json!({"jsonrpc":"2.0","id":id,"result":value}),
+                        Err(error) => json!({"jsonrpc":"2.0","id":id,"error":error.rpc()}),
+                    };
+                    if let Err(error) = send(&inner, &reply) {
+                        // An oversized host result must settle the native
+                        // waiter instead of leaving the turn parked forever.
+                        let _ = send(&inner, &json!({"jsonrpc":"2.0","id":id,"error":error.rpc()}));
+                    }
+                }
+            });
+        } else {
+            let sequence = inner.sequence.fetch_add(1, Ordering::Relaxed);
+            let _ = inner.events.send(Event {
+                sequence,
+                method,
+                params,
+            });
+        }
+    } else if let Some(id) = message["id"].as_u64() {
+        // `active` then `pending`, as in RequestGuard::drop.
+        let mut active = inner.active.lock().unwrap();
+        if active
+            .as_ref()
+            .is_some_and(|turn| turn.draining && turn.id == id)
+        {
+            // fx has answered a dropped prompt, so its turn is over.
+            active.take();
+            inner.turn_changed.send_replace(0);
+        }
+        let reply = inner.pending.lock().unwrap().remove(&id);
+        drop(active);
+        if let Some(reply) = reply {
+            let result = if let Some(error) = message.get_mut("error") {
+                serde_json::from_value::<RpcError>(error.take())
+                    .map_err(Error::from)
+                    .and_then(|error| Err(error.into()))
+            } else {
+                Ok(message["result"].take())
+            };
+            let _ = reply.send(result);
+        }
+    }
+}
+
+struct AbortTask<T>(tokio::task::JoinHandle<T>);
+impl<T> Drop for AbortTask<T> {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}

@@ -27,6 +27,24 @@ Do not duplicate the agent loop in Rust, execute an installed fx binary as an
 implicit library backend, or mutate the host process environment to configure
 an instance. Preserve unrelated user work and the parent/submodule boundary.
 
+## Crates, modules, and functions
+
+Cargo compiles and caches one crate at a time, so the crate is the unit that
+decides how much an edit rebuilds. Crate first: give a concern its own crate
+when it has its own dependencies, its own unsafe or native surface, or is
+consumed separately (as `infx-sys` and the `infx-native-*` payloads are).
+Inside a crate, keep one module per owner, with a small public front.
+
+- Split a crate only along an ownership line, never to shorten a file. Each
+  new crate needs a reason above and a place in this Ownership list.
+- Keep files under about 500 lines; split a module along its owners before
+  it grows past that.
+- Keep functions under about 60 lines and three levels of nesting; extract
+  named helpers for each decision, and keep decisions free of I/O so they
+  test without the native engine.
+- Define each rule once and call it; do not copy logic between crates.
+- Do not add dependency cycles between crates or modules.
+
 ## Shared state and lifecycle
 
 SDK and ACP callers must operate on the same session and turn owners. A
