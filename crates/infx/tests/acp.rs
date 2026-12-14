@@ -60,8 +60,16 @@ async fn private_host_tool_method_disconnects_only_the_requesting_peer() {
         client
             .send(json!({"jsonrpc":"2.0","id":2,"method":"_infx/tool/call","params":{}}))
             .await;
-        let mut line = String::new();
-        assert_eq!(client.read.read_line(&mut line).await.unwrap(), 0);
+        // The peer may still get a public event (such as one for the
+        // session above) before it is dropped, but never a reply.
+        loop {
+            let mut line = String::new();
+            if client.read.read_line(&mut line).await.unwrap() == 0 {
+                break;
+            }
+            let message: Value = serde_json::from_str(&line).unwrap();
+            assert!(message.get("id").is_none(), "unexpected reply: {line}");
+        }
         assert_eq!(session.status().await.unwrap()["state"], "idle");
         listener.shutdown().await.unwrap();
         harness.shutdown().await.unwrap();
