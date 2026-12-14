@@ -111,11 +111,16 @@ impl Builder {
         self.provider = provider;
         self
     }
+    /// The BYOK key for the `gateway` provider. A pair saved in this state
+    /// directory by [`Harness::configure_provider`](crate::Harness::configure_provider)
+    /// wins over this key and [`Builder::base_url`]; `logout(Provider::Gateway)`
+    /// removes the saved pair.
     pub fn api_key(mut self, key: impl Into<String>) -> Self {
         self.api_key = Some(key.into());
         self
     }
     /// A Responses-compatible base URL; provider credentials remain instance-local.
+    /// Like [`Builder::api_key`], it gives way to a pair saved by `configure_provider`.
     pub fn base_url(mut self, url: impl Into<String>) -> Self {
         self.base_url = Some(url.into());
         self

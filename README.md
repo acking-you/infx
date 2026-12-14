@@ -305,7 +305,9 @@ Other controls include `cancel_login`, `submit_login_code`, `provider_status`,
 `provider_usage`, `refresh_credentials`, and `logout`. Refresh activates the
 refreshed subscription provider. Logout removes its persisted credentials and
 clears the active binding when applicable. Configured BYOK credentials survive
-temporary provider switches.
+temporary provider switches. A pair saved by `configure_provider` also wins over
+the builder's `api_key` and `base_url` on later runs with the same state
+directory, until `logout(Provider::Gateway)` removes it.
 
 `import_cli_credentials` and `credential_import_status` expose fx's existing
 Codex/Grok CLI import flow. Imports use the instance profile and explicit
