@@ -388,8 +388,28 @@ fn send(native: &infx_sys::Runtime, value: &Value) -> Result<()> {
         return Err(Error::Invalid("ACP frame exceeds 8 MiB".into()));
     }
     frame.push(b'\n');
-    native.write(&frame)?;
-    Ok(())
+    write_frame(native, &frame)
+}
+
+/// fx's `FX_BACKPRESSURE`: its input queue has no room for the frame yet.
+const BACKPRESSURE: i32 = 4;
+/// How long a write waits for fx to read before it gives up.
+const BACKPRESSURE_WAIT: Duration = Duration::from_secs(30);
+
+/// Writes a whole frame. fx takes all of a write or none of it, so a frame
+/// it has no room for yet is written again once it has read some input.
+fn write_frame(native: &infx_sys::Runtime, frame: &[u8]) -> Result<()> {
+    let started = std::time::Instant::now();
+    let mut pause = Duration::from_millis(1);
+    loop {
+        match native.write(frame) {
+            Err(error) if error.code == BACKPRESSURE && started.elapsed() < BACKPRESSURE_WAIT => {
+                std::thread::sleep(pause);
+                pause = (pause * 2).min(Duration::from_millis(50));
+            }
+            result => return Ok(result?),
+        }
+    }
 }
 
 fn read_loop(native: Arc<infx_sys::Runtime>, weak: Weak<Inner>, executor: tokio::runtime::Handle) {
