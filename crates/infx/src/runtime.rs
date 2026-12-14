@@ -524,6 +524,9 @@ fn write_loop(
                     active.take();
                     inner.turn_changed.send_replace(0);
                 }
+                // A prompt dropped after this point then finds no answer to
+                // wait for and frees its own slot (`active`, then `pending`).
+                inner.pending.lock().unwrap().remove(&id);
             }
         }
         if let Some(written) = written {
