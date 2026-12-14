@@ -54,7 +54,9 @@ Run focused tests while developing. Before reporting a feature as working:
 1. Run formatting, compilation, and Clippy with warnings denied.
 2. Run the relevant integration tests against the native fx library.
 3. Run a real example or CLI interaction through the changed public API.
-4. Verify CI for the exact pushed revision on every supported target.
+4. Verify CI for the exact pushed revision on every supported target. A branch
+   push runs only the jobs its change needs (`scripts/ci_scope.py`); run CI by
+   hand on the branch when a change needs every job checked.
 
 The native CI matrix includes Linux GNU and macOS on x86_64/aarch64 and Windows
 x86_64 MSVC. Run the same SDK, OAuth, ACP, and CLI workflows on Windows. Keep

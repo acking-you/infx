@@ -1,8 +1,15 @@
 name: CI
 
+# Every push runs CI; a push to a branch other than main runs only the jobs
+# its change needs (scripts/ci_scope.py says which and why, in the Scope
+# job's summary). A push to main, a run by hand (Actions > CI > Run
+# workflow) and a change to CI or Cargo's workspace or lock file run
+# everything. Pull requests from branches of this repository leave the
+# checking to the push run of the same commit.
+
 on:
   push:
-    branches: [main]
+    branches: ["**"]
   pull_request:
   workflow_dispatch:
 
@@ -14,8 +21,33 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  scope:
+    name: Scope
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      # Lists this branch's earlier CI runs to find the last one that passed.
+      actions: read
+    outputs:
+      native: ${{ steps.scope.outputs.native }}
+      source: ${{ steps.scope.outputs.source }}
+      packages: ${{ steps.scope.outputs.packages }}
+      full: ${{ steps.scope.outputs.full }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the scope rules
+        run: python3 scripts/ci_scope.py --self-test
+      - name: Decide which jobs the change needs
+        id: scope
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci_scope.py
+
   native:
     name: Released native SDK (${{ matrix.os }})
+    needs: scope
+    if: needs.scope.outputs.native == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -34,6 +66,9 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          # A pull request's cache could not be restored by other branches.
+          save-if: ${{ github.event_name != 'pull_request' }}
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -70,6 +105,8 @@ jobs:
 
   source:
     name: Automatic source build (${{ matrix.os }})
+    needs: scope
+    if: needs.scope.outputs.source == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -104,6 +141,8 @@ jobs:
 
   packages:
     name: Packaged consumer without Zig
+    needs: scope
+    if: needs.scope.outputs.packages == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -125,3 +164,31 @@ jobs:
           name: verified-crates
           path: target/verified-packages/*.crate
           if-no-files-found: error
+
+  # One check that says whether the run passed: every job either passed or
+  # was not needed.
+  result:
+    name: CI result
+    needs: [scope, native, source, packages]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check every needed job passed
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          python3 - <<'PY'
+          import json, os, sys
+          results = {name: job["result"] for name, job in json.loads(os.environ["RESULTS"]).items()}
+          for name, result in sorted(results.items()):
+              print(f"{name}: {result}")
+          bad = sorted(name for name, result in results.items() if result not in ("success", "skipped") or (name == "scope" and result != "success"))
+          if bad:
+              print("::error::Jobs did not pass: " + ", ".join(bad))
+              sys.exit(1)
+          PY
+
+      - name: Full suite passed
+        if: needs.scope.outputs.full == 'true'
+        run: echo "Every job ran and passed."
