@@ -23,6 +23,13 @@ pub(crate) const MAX_OUTPUT_FRAME: usize = 64 * 1024 * 1024;
 const MAX_PENDING: usize = 128;
 type Pending = HashMap<u64, oneshot::Sender<Result<Value>>>;
 
+/// A frame for the writer thread, with a channel for the write's result when
+/// the sender waits for it.
+struct Outgoing {
+    frame: Vec<u8>,
+    written: Option<oneshot::Sender<Result<()>>>,
+}
+
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Provider {
@@ -181,8 +188,17 @@ impl Builder {
         let (closed, _) = watch::channel(false);
         let (turn_changed, _) = watch::channel(0);
         let reader_temporary = temporary.clone();
+        // One thread writes every frame, in order. A write can wait while
+        // fx's input queue is full, and that wait must never hold a lock,
+        // stall a Tokio worker, or stop the reader that lets fx go on.
+        let (writer, outgoing) = std::sync::mpsc::channel();
+        let writer_native = native.clone();
+        std::thread::Builder::new()
+            .name("infx-writer".into())
+            .spawn(move || write_loop(writer_native, outgoing))?;
         let inner = Arc::new(Inner {
             native: native.clone(),
+            writer,
             pending: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
             sequence: AtomicU64::new(1),
@@ -223,6 +239,7 @@ struct Active {
 
 pub(crate) struct Inner {
     native: Arc<infx_sys::Runtime>,
+    writer: std::sync::mpsc::Sender<Outgoing>,
     pending: Mutex<Pending>,
     next_id: AtomicU64,
     sequence: AtomicU64,
@@ -317,10 +334,13 @@ impl Harness {
             self.0.turn_changed.send_replace(id);
             guard.turn = true;
         }
-        send(
-            &self.0.native,
+        let (written, write_result) = oneshot::channel();
+        queue(
+            &self.0,
             &json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}),
+            Some(written),
         )?;
+        write_result.await.map_err(|_| Error::Closed)??;
         let result = if guard.turn {
             rx.await.map_err(|_| Error::Closed)?
         } else {
@@ -335,7 +355,7 @@ impl Harness {
 
     pub fn notify(&self, method: &str, params: Value) -> Result<()> {
         send(
-            &self.0.native,
+            &self.0,
             &json!({"jsonrpc":"2.0","method":method,"params":params}),
         )
     }
@@ -367,13 +387,19 @@ impl Drop for RequestGuard<'_> {
     fn drop(&mut self) {
         self.inner.pending.lock().unwrap().remove(&self.id);
         if self.turn {
-            let mut active = self.inner.active.lock().unwrap();
-            if active.as_ref().is_some_and(|turn| turn.id == self.id) {
-                let turn = active.take().unwrap();
+            let turn = {
+                let mut active = self.inner.active.lock().unwrap();
+                if active.as_ref().is_some_and(|turn| turn.id == self.id) {
+                    active.take()
+                } else {
+                    None
+                }
+            };
+            if let Some(turn) = turn {
                 self.inner.turn_changed.send_replace(0);
                 if !self.complete {
                     let _ = send(
-                        &self.inner.native,
+                        self.inner,
                         &json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":turn.session_id}}),
                     );
                 }
@@ -382,13 +408,38 @@ impl Drop for RequestGuard<'_> {
     }
 }
 
-fn send(native: &infx_sys::Runtime, value: &Value) -> Result<()> {
+/// Queues a frame for the writer thread without waiting for fx to take it.
+fn send(inner: &Inner, value: &Value) -> Result<()> {
+    queue(inner, value, None)
+}
+
+fn queue(inner: &Inner, value: &Value, written: Option<oneshot::Sender<Result<()>>>) -> Result<()> {
     let mut frame = serde_json::to_vec(value)?;
     if frame.len() > MAX_FRAME {
         return Err(Error::Invalid("ACP frame exceeds 8 MiB".into()));
     }
     frame.push(b'\n');
-    write_frame(native, &frame)
+    inner
+        .writer
+        .send(Outgoing { frame, written })
+        .map_err(|_| Error::Closed)
+}
+
+/// fx's `FX_CLOSED`: fx takes no more input.
+const CLOSED: i32 = 3;
+
+fn write_loop(native: Arc<infx_sys::Runtime>, outgoing: std::sync::mpsc::Receiver<Outgoing>) {
+    for Outgoing { frame, written } in outgoing {
+        let result = write_frame(&native, &frame);
+        let closed = matches!(&result, Err(error) if error.code == CLOSED);
+        if let Some(written) = written {
+            let _ = written.send(result.map_err(Error::from));
+        }
+        if closed {
+            // Dropping the receiver makes every later send fail as closed.
+            break;
+        }
+    }
 }
 
 /// fx's `FX_BACKPRESSURE`: its input queue has no room for the frame yet.
@@ -398,7 +449,10 @@ const BACKPRESSURE_WAIT: Duration = Duration::from_secs(30);
 
 /// Writes a whole frame. fx takes all of a write or none of it, so a frame
 /// it has no room for yet is written again once it has read some input.
-fn write_frame(native: &infx_sys::Runtime, frame: &[u8]) -> Result<()> {
+fn write_frame(
+    native: &infx_sys::Runtime,
+    frame: &[u8],
+) -> std::result::Result<(), infx_sys::Error> {
     let started = std::time::Instant::now();
     let mut pause = Duration::from_millis(1);
     loop {
@@ -407,7 +461,7 @@ fn write_frame(native: &infx_sys::Runtime, frame: &[u8]) -> Result<()> {
                 std::thread::sleep(pause);
                 pause = (pause * 2).min(Duration::from_millis(50));
             }
-            result => return Ok(result?),
+            result => return result,
         }
     }
 }
@@ -493,10 +547,10 @@ fn dispatch(inner: &Arc<Inner>, mut message: Value, executor: &tokio::runtime::H
                         Ok(value) => json!({"jsonrpc":"2.0","id":id,"result":value}),
                         Err(error) => json!({"jsonrpc":"2.0","id":id,"error":error.rpc()}),
                     };
-                    if let Err(error) = send(&inner.native, &reply) {
+                    if let Err(error) = send(&inner, &reply) {
                         // An oversized host result must settle the native
                         // waiter instead of leaving the turn parked forever.
-                        let _ = send(&inner.native, &json!({"jsonrpc":"2.0","id":id,"error":error.rpc()}));
+                        let _ = send(&inner, &json!({"jsonrpc":"2.0","id":id,"error":error.rpc()}));
                     }
                 }
             });
