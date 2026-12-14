@@ -28,6 +28,8 @@ type Pending = HashMap<u64, oneshot::Sender<Result<Value>>>;
 struct Outgoing {
     frame: Vec<u8>,
     written: Option<oneshot::Sender<Result<()>>>,
+    /// The id of a prompt frame, so a write that fails can free its slot.
+    prompt: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -193,9 +195,11 @@ impl Builder {
         // stall a Tokio worker, or stop the reader that lets fx go on.
         let (writer, outgoing) = std::sync::mpsc::channel();
         let writer_native = native.clone();
+        let writer_inner = Arc::new(std::sync::OnceLock::<Weak<Inner>>::new());
+        let writer_link = writer_inner.clone();
         std::thread::Builder::new()
             .name("infx-writer".into())
-            .spawn(move || write_loop(writer_native, outgoing))?;
+            .spawn(move || write_loop(writer_native, outgoing, writer_link))?;
         let inner = Arc::new(Inner {
             native: native.clone(),
             writer,
@@ -214,6 +218,7 @@ impl Builder {
             _temporary: temporary,
         });
         let weak = Arc::downgrade(&inner);
+        let _ = writer_inner.set(weak.clone());
         let executor = tokio::runtime::Handle::current();
         std::thread::Builder::new()
             .name("infx-events".into())
@@ -370,6 +375,7 @@ impl Harness {
             &self.0,
             &json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}),
             Some(written),
+            guard.turn.then_some(id),
         );
         drop(queued);
         if let Err(error) = queued_frame {
@@ -428,37 +434,53 @@ struct RequestGuard<'a> {
 }
 impl Drop for RequestGuard<'_> {
     fn drop(&mut self) {
-        self.inner.pending.lock().unwrap().remove(&self.id);
-        if self.turn {
-            // Queueing never waits, so the cancel goes out while the turn
-            // still holds the slot: a later prompt on the same session is
-            // queued after it and is not the turn it cancels.
-            let mut active = self.inner.active.lock().unwrap();
-            if active.as_ref().is_some_and(|turn| turn.id == self.id) {
-                if self.complete {
-                    active.take();
-                } else {
-                    // fx still runs the turn until it answers the prompt; the
-                    // reader frees the slot then.
-                    let turn = active.as_mut().unwrap();
-                    turn.draining = true;
-                    let _ = send(
-                        self.inner,
-                        &json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":turn.session_id}}),
-                    );
-                }
-                self.inner.turn_changed.send_replace(0);
+        if !self.turn {
+            self.inner.pending.lock().unwrap().remove(&self.id);
+            return;
+        }
+        // Locks go `active` then `pending`, as in the reader, so a reply is
+        // either already taken from `pending` (the turn is over) or will find
+        // the slot draining and free it.
+        let mut active = self.inner.active.lock().unwrap();
+        let answered = self
+            .inner
+            .pending
+            .lock()
+            .unwrap()
+            .remove(&self.id)
+            .is_none();
+        // Queueing never waits, so the cancel goes out while the turn
+        // still holds the slot: a later prompt on the same session is
+        // queued after it and is not the turn it cancels.
+        if active.as_ref().is_some_and(|turn| turn.id == self.id) {
+            if self.complete || answered {
+                active.take();
+            } else {
+                // fx still runs the turn until it answers the prompt; the
+                // reader frees the slot then.
+                let turn = active.as_mut().unwrap();
+                turn.draining = true;
+                let _ = send(
+                    self.inner,
+                    &json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":turn.session_id}}),
+                );
             }
+            self.inner.turn_changed.send_replace(0);
         }
     }
 }
 
 /// Queues a frame for the writer thread without waiting for fx to take it.
 fn send(inner: &Inner, value: &Value) -> Result<()> {
-    queue(inner, value, None)
+    queue(inner, value, None, None)
 }
 
-fn queue(inner: &Inner, value: &Value, written: Option<oneshot::Sender<Result<()>>>) -> Result<()> {
+fn queue(
+    inner: &Inner,
+    value: &Value,
+    written: Option<oneshot::Sender<Result<()>>>,
+    prompt: Option<u64>,
+) -> Result<()> {
     let mut frame = serde_json::to_vec(value)?;
     if frame.len() > MAX_FRAME {
         return Err(Error::Invalid("ACP frame exceeds 8 MiB".into()));
@@ -466,17 +488,44 @@ fn queue(inner: &Inner, value: &Value, written: Option<oneshot::Sender<Result<()
     frame.push(b'\n');
     inner
         .writer
-        .send(Outgoing { frame, written })
+        .send(Outgoing {
+            frame,
+            written,
+            prompt,
+        })
         .map_err(|_| Error::Closed)
 }
 
 /// fx's `FX_CLOSED`: fx takes no more input.
 const CLOSED: i32 = 3;
 
-fn write_loop(native: Arc<infx_sys::Runtime>, outgoing: std::sync::mpsc::Receiver<Outgoing>) {
-    for Outgoing { frame, written } in outgoing {
+fn write_loop(
+    native: Arc<infx_sys::Runtime>,
+    outgoing: std::sync::mpsc::Receiver<Outgoing>,
+    inner: Arc<std::sync::OnceLock<Weak<Inner>>>,
+) {
+    for Outgoing {
+        frame,
+        written,
+        prompt,
+    } in outgoing
+    {
         let result = write_frame(&native, &frame);
         let closed = matches!(&result, Err(error) if error.code == CLOSED);
+        if let (Err(_), Some(id)) = (&result, prompt) {
+            // fx never got this prompt, so a dropped turn waiting on its
+            // answer is over.
+            if let Some(inner) = inner.get().and_then(Weak::upgrade) {
+                let mut active = inner.active.lock().unwrap();
+                if active
+                    .as_ref()
+                    .is_some_and(|turn| turn.draining && turn.id == id)
+                {
+                    active.take();
+                    inner.turn_changed.send_replace(0);
+                }
+            }
+        }
         if let Some(written) = written {
             let _ = written.send(result.map_err(Error::from));
         }
@@ -551,31 +600,29 @@ fn dispatch(inner: &Arc<Inner>, mut message: Value, executor: &tokio::runtime::H
     if let Some(method) = message["method"].as_str().map(str::to_owned) {
         let params = message["params"].take();
         if let Some(id) = message.get("id").cloned() {
-            if inner
-                .active
-                .lock()
-                .unwrap()
-                .as_ref()
-                .is_some_and(|turn| turn.draining)
-            {
-                // The host dropped this turn; answer at once so fx can end it.
-                let _ = send(
-                    inner,
-                    &json!({"jsonrpc":"2.0","id":id,"error":{"code":-32800,"message":"the prompt was cancelled"}}),
-                );
-                return;
-            }
+            let mut turn_changed = inner.turn_changed.subscribe();
+            // One look at the slot: whether the turn is ending, which turn a
+            // callback belongs to, and its handler must agree.
+            let (turn_id, handler) = {
+                let active = inner.active.lock().unwrap();
+                if active.as_ref().is_some_and(|turn| turn.draining) {
+                    drop(active);
+                    // The host dropped this turn; answer at once so fx can end it.
+                    let _ = send(
+                        inner,
+                        &json!({"jsonrpc":"2.0","id":id,"error":{"code":-32800,"message":"the prompt was cancelled"}}),
+                    );
+                    return;
+                }
+                let turn_id = *turn_changed.borrow_and_update();
+                let handler = active
+                    .as_ref()
+                    .map(|turn| turn.handler.clone())
+                    .unwrap_or_else(|| inner.handler.clone());
+                (turn_id, handler)
+            };
             let weak = Arc::downgrade(inner);
             let mut closed = inner.closed.subscribe();
-            let mut turn_changed = inner.turn_changed.subscribe();
-            let turn_id = *turn_changed.borrow_and_update();
-            let handler = inner
-                .active
-                .lock()
-                .unwrap()
-                .as_ref()
-                .map(|turn| turn.handler.clone())
-                .unwrap_or_else(|| inner.handler.clone());
             let tool = params["name"]
                 .as_str()
                 .and_then(|name| inner.tools.get(name))
@@ -621,18 +668,19 @@ fn dispatch(inner: &Arc<Inner>, mut message: Value, executor: &tokio::runtime::H
             });
         }
     } else if let Some(id) = message["id"].as_u64() {
+        // `active` then `pending`, as in RequestGuard::drop.
+        let mut active = inner.active.lock().unwrap();
+        if active
+            .as_ref()
+            .is_some_and(|turn| turn.draining && turn.id == id)
         {
             // fx has answered a dropped prompt, so its turn is over.
-            let mut active = inner.active.lock().unwrap();
-            if active
-                .as_ref()
-                .is_some_and(|turn| turn.draining && turn.id == id)
-            {
-                active.take();
-                inner.turn_changed.send_replace(0);
-            }
+            active.take();
+            inner.turn_changed.send_replace(0);
         }
-        if let Some(reply) = inner.pending.lock().unwrap().remove(&id) {
+        let reply = inner.pending.lock().unwrap().remove(&id);
+        drop(active);
+        if let Some(reply) = reply {
             let result = if let Some(error) = message.get_mut("error") {
                 serde_json::from_value::<RpcError>(error.take())
                     .map_err(Error::from)

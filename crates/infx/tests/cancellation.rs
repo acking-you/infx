@@ -130,3 +130,33 @@ async fn a_prompt_right_after_a_dropped_prompt_waits_for_it_to_end() {
     .await
     .expect("the second prompt timed out");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_prompt_dropped_after_fx_answered_it_frees_the_turn() {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        let model = support::Model::start(|_, _| support::text("done")).await;
+        let root = tempfile::tempdir().unwrap();
+        let harness = Harness::builder(root.path())
+            .native_tools(false)
+            .model("openai/gpt-5")
+            .base_url(&model.url)
+            .api_key("fixture-key")
+            .build()
+            .await
+            .unwrap();
+        let session = harness.session().await.unwrap();
+        let mut first = Box::pin(session.prompt("first"));
+        // Poll long enough to send the prompt, then stop polling while fx
+        // answers it, and drop the future with the answer unread.
+        let _ = tokio::time::timeout(Duration::from_millis(1), &mut first).await;
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        drop(first);
+        assert_eq!(
+            session.prompt("second").await.unwrap().stop_reason,
+            "end_turn"
+        );
+        harness.shutdown().await.unwrap();
+    })
+    .await
+    .expect("the second prompt waited for a turn that had already ended");
+}
