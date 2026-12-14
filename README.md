@@ -432,7 +432,9 @@ Every push runs CI. On a branch other than `main` it runs only the jobs the
 change needs (`scripts/ci_scope.py`): documentation runs nothing, a Rust change
 runs the native matrix and the package check, and the slower source builds run
 only when `vendor/fx`, `crates/infx-sys` or a crate's `Cargo.toml` changes. A push to `main`, a manual
-run and a change to CI or to `Cargo.toml`/`Cargo.lock` run everything.
+run and a change to CI or to `Cargo.toml`/`Cargo.lock` run everything. Changes
+are counted from the branch's last passing run; `main`'s tip or a pull
+request's base is used only if CI passed on that commit, else everything runs.
 The fx feature branch also runs its own Full CI and packaged C ABI smoke tests.
 
 Release preparation and package verification:

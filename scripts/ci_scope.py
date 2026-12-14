@@ -148,11 +148,22 @@ def last_green(repository: str, branch: str, head: str) -> str | None:
     return None
 
 
+def verified_green(repository: str, sha: str) -> bool:
+    """Whether a push or manual run of the CI workflow passed on `sha` itself.
+    main runs cancel each other, so main's tip or a pull request's base may
+    never have passed."""
+    query = urllib.parse.urlencode({"head_sha": sha, "status": "success", "per_page": GREEN_CANDIDATES})
+    runs = api(f"/repos/{repository}/actions/workflows/{WORKFLOW_FILE}/runs?{query}").get("workflow_runs", [])
+    return any(run.get("head_sha") == sha and run.get("event") in ("push", "workflow_dispatch") for run in runs)
+
+
 def find_base(event_name: str, event: dict, repository: str, branch: str, head: str) -> tuple[str, str]:
     if event_name == "pull_request":
         sha = event.get("pull_request", {}).get("base", {}).get("sha", "")
         if not SHA.match(sha):
             raise RuntimeError("the pull_request event has no base sha")
+        if not verified_green(repository, sha):
+            raise RuntimeError(f"CI has not passed on the pull request's base {sha[:12]}")
         return sha, "the pull request's base"
     try:
         green = last_green(repository, branch, head)
@@ -164,6 +175,8 @@ def find_base(event_name: str, event: dict, repository: str, branch: str, head: 
     sha = api(f"/repos/{repository}/branches/{DEFAULT_BRANCH}").get("commit", {}).get("sha", "")
     if not SHA.match(sha):
         raise RuntimeError(f"cannot read {DEFAULT_BRANCH}'s tip")
+    if not verified_green(repository, sha):
+        raise RuntimeError(f"CI has not passed on {DEFAULT_BRANCH}'s tip {sha[:12]}")
     return sha, f"{DEFAULT_BRANCH}'s tip (no earlier passing run of {branch})"
 
 
@@ -260,9 +273,31 @@ def self_test() -> int:
     full = decide(["docs/a.md", "Cargo.lock"], Scope()).outputs()
     if set(full.values()) != {"true"}:
         failures.append(f"a lock file change runs {full}")
+    global api
+    real_api = api
+    sha = "a" * 40
+    try:
+        for event, conclusion_runs, want in (
+            ("push", True, True),
+            ("workflow_dispatch", True, True),
+            ("pull_request", True, False),
+            ("push", False, False),
+        ):
+            runs = [{"head_sha": sha, "event": event}] if conclusion_runs else []
+            api = lambda path, runs=runs: {"workflow_runs": runs}  # noqa: E731
+            if verified_green("o/r", sha) != want:
+                failures.append(f"verified_green with a {event} run (present={conclusion_runs}) != {want}")
+        api = lambda path: {"workflow_runs": []}  # noqa: E731
+        try:
+            find_base("pull_request", {"pull_request": {"base": {"sha": sha}}}, "o/r", "b", "c" * 40)
+            failures.append("an unverified pull request base was used")
+        except RuntimeError:
+            pass
+    finally:
+        api = real_api
     for failure in failures:
         print(f"FAIL {failure}", file=sys.stderr)
-    print(f"{len(cases) + 3 - len(failures)} checks passed, {len(failures)} failed", file=sys.stderr)
+    print(f"{len(cases) + 8 - len(failures)} checks passed, {len(failures)} failed", file=sys.stderr)
     return 1 if failures else 0
 
 
