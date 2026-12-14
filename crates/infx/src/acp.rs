@@ -3,7 +3,7 @@
 //! The socket is a trusted local control interface, including tool execution.
 use crate::{
     Error, Harness, Result, RpcError,
-    runtime::MAX_FRAME,
+    runtime::{MAX_FRAME, MAX_OUTPUT_FRAME},
     tool::{BoxFuture, ClientHandler},
 };
 use serde_json::{Value, json};
@@ -73,7 +73,7 @@ async fn frame(reader: &mut (impl AsyncBufRead + Unpin)) -> Result<Option<Value>
         let end = available.iter().position(|byte| *byte == b'\n');
         let count = end.map_or(available.len(), |index| index + 1);
         if data.len() + count > MAX_FRAME + 1 {
-            return Err(Error::Invalid("ACP frame exceeds 1 MiB".into()));
+            return Err(Error::Invalid("ACP frame exceeds 8 MiB".into()));
         }
         data.extend_from_slice(&available[..count]);
         reader.consume(count);
@@ -190,8 +190,8 @@ impl Harness {
                     }
                 };
                 let mut bytes = serde_json::to_vec(&message)?;
-                if bytes.len() > MAX_FRAME {
-                    return Err(Error::Invalid("ACP output exceeds 1 MiB".into()));
+                if bytes.len() > MAX_OUTPUT_FRAME {
+                    return Err(Error::Invalid("ACP output exceeds 64 MiB".into()));
                 }
                 bytes.push(b'\n');
                 write.write_all(&bytes).await?;

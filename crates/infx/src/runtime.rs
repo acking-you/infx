@@ -15,7 +15,11 @@ use std::{
 };
 use tokio::sync::{broadcast, oneshot, watch};
 
-pub(crate) const MAX_FRAME: usize = 1024 * 1024;
+/// The largest frame fx reads (`Reader.frame_resource_byte_limit`, 8 MiB).
+pub(crate) const MAX_FRAME: usize = 8 * 1024 * 1024;
+/// The largest frame infx reads back. fx passes an oversize frame on in
+/// pieces instead of failing, so a reply can be larger than what fx reads.
+pub(crate) const MAX_OUTPUT_FRAME: usize = 64 * 1024 * 1024;
 const MAX_PENDING: usize = 128;
 type Pending = HashMap<u64, oneshot::Sender<Result<Value>>>;
 
@@ -376,7 +380,7 @@ impl Drop for RequestGuard<'_> {
 fn send(native: &infx_sys::Runtime, value: &Value) -> Result<()> {
     let mut frame = serde_json::to_vec(value)?;
     if frame.len() > MAX_FRAME {
-        return Err(Error::Invalid("ACP frame exceeds 1 MiB".into()));
+        return Err(Error::Invalid("ACP frame exceeds 8 MiB".into()));
     }
     frame.push(b'\n');
     native.write(&frame)?;
@@ -406,7 +410,7 @@ fn read_loop(native: Arc<infx_sys::Runtime>, weak: Weak<Inner>, executor: tokio:
                 };
                 dispatch(&inner, message, &executor);
             } else {
-                if frame.len() >= MAX_FRAME {
+                if frame.len() >= MAX_OUTPUT_FRAME {
                     break 'read;
                 }
                 frame.push(*byte);

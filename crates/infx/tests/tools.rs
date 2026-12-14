@@ -24,7 +24,7 @@ impl Tool for OversizedReply {
         }
     }
     fn execute(&self, _: ToolCall) -> BoxFuture<'_, Result<ToolOutput>> {
-        Box::pin(async { Ok(ToolOutput::text("x".repeat(1024 * 1024 + 1))) })
+        Box::pin(async { Ok(ToolOutput::text("x".repeat(8 * 1024 * 1024 + 1))) })
     }
 }
 impl Tool for Lookup {
