@@ -340,19 +340,24 @@ impl Harness {
             &json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}),
             Some(written),
         )?;
-        write_result.await.map_err(|_| Error::Closed)??;
-        let result = if guard.turn {
+        let reply = async {
+            write_result.await.map_err(|_| Error::Closed)??;
             rx.await.map_err(|_| Error::Closed)?
+        };
+        // A control request's 60 s include the wait for fx to take the frame.
+        let result = if guard.turn {
+            reply.await
         } else {
-            tokio::time::timeout(Duration::from_secs(60), rx)
+            tokio::time::timeout(Duration::from_secs(60), reply)
                 .await
                 .map_err(|_| Error::Timeout)?
-                .map_err(|_| Error::Closed)?
         };
         guard.complete = true;
         result
     }
 
+    /// Queues a notification. `Ok` means it is queued in order behind earlier
+    /// frames, not that fx has read it yet.
     pub fn notify(&self, method: &str, params: Value) -> Result<()> {
         send(
             &self.0,
@@ -387,15 +392,12 @@ impl Drop for RequestGuard<'_> {
     fn drop(&mut self) {
         self.inner.pending.lock().unwrap().remove(&self.id);
         if self.turn {
-            let turn = {
-                let mut active = self.inner.active.lock().unwrap();
-                if active.as_ref().is_some_and(|turn| turn.id == self.id) {
-                    active.take()
-                } else {
-                    None
-                }
-            };
-            if let Some(turn) = turn {
+            // Queueing never waits, so the cancel goes out while the turn
+            // still holds the slot: a later prompt on the same session is
+            // queued after it and is not the turn it cancels.
+            let mut active = self.inner.active.lock().unwrap();
+            if active.as_ref().is_some_and(|turn| turn.id == self.id) {
+                let turn = active.take().unwrap();
                 self.inner.turn_changed.send_replace(0);
                 if !self.complete {
                     let _ = send(
@@ -444,20 +446,19 @@ fn write_loop(native: Arc<infx_sys::Runtime>, outgoing: std::sync::mpsc::Receive
 
 /// fx's `FX_BACKPRESSURE`: its input queue has no room for the frame yet.
 const BACKPRESSURE: i32 = 4;
-/// How long a write waits for fx to read before it gives up.
-const BACKPRESSURE_WAIT: Duration = Duration::from_secs(30);
 
 /// Writes a whole frame. fx takes all of a write or none of it, so a frame
 /// it has no room for yet is written again once it has read some input.
+/// The writer thread waits as long as fx is open: nothing else would settle
+/// a reply or cancel that was dropped, and closing fx ends the wait.
 fn write_frame(
     native: &infx_sys::Runtime,
     frame: &[u8],
 ) -> std::result::Result<(), infx_sys::Error> {
-    let started = std::time::Instant::now();
     let mut pause = Duration::from_millis(1);
     loop {
         match native.write(frame) {
-            Err(error) if error.code == BACKPRESSURE && started.elapsed() < BACKPRESSURE_WAIT => {
+            Err(error) if error.code == BACKPRESSURE => {
                 std::thread::sleep(pause);
                 pause = (pause * 2).min(Duration::from_millis(50));
             }

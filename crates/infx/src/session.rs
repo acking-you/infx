@@ -218,6 +218,8 @@ impl Session {
                 .await?,
         )?)
     }
+    /// Queues `session/cancel` for this session; it reaches fx after any frame
+    /// queued before it.
     pub fn cancel(&self) -> Result<()> {
         self.harness
             .notify("session/cancel", json!({"sessionId":self.id}))
