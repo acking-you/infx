@@ -235,7 +235,13 @@ struct Active {
     id: u64,
     session_id: String,
     handler: Arc<dyn ClientHandler>,
+    /// The prompt's future was dropped and its cancel queued; fx still runs
+    /// the turn until it replies to the prompt, and refuses a new one.
+    draining: bool,
 }
+
+/// How long a new prompt waits for a cancelled turn to end in fx.
+const DRAIN_WAIT: Duration = Duration::from_secs(30);
 
 pub(crate) struct Inner {
     native: Arc<infx_sys::Runtime>,
@@ -294,14 +300,17 @@ impl Harness {
     /// Dropping a prompt future cancels that turn; other submitted operations
     /// may still finish. Control requests time out after 60 seconds.
     pub async fn request(&self, method: &str, params: Value) -> Result<Value> {
-        self.request_from(method, params, None).await
+        self.request_from(method, params, None, None).await
     }
 
+    /// `queued` is dropped once the request's frame is queued or the request
+    /// has failed, so a caller can keep later frames behind it.
     pub(crate) async fn request_from(
         &self,
         method: &str,
         params: Value,
         handler: Option<Arc<dyn ClientHandler>>,
+        queued: Option<oneshot::Sender<()>>,
     ) -> Result<Value> {
         if *self.0.closed.borrow() {
             return Err(Error::Closed);
@@ -322,26 +331,54 @@ impl Harness {
             complete: false,
         };
         if method == "session/prompt" {
-            let mut active = self.0.active.lock().unwrap();
-            if active.is_some() {
-                return Err(Error::Busy);
+            // A prompt dropped just before is still ending in fx, which
+            // refuses a new prompt until then, so wait for its reply.
+            let mut changed = self.0.turn_changed.subscribe();
+            let mut closed = self.0.closed.subscribe();
+            let deadline = tokio::time::Instant::now() + DRAIN_WAIT;
+            loop {
+                {
+                    let mut active = self.0.active.lock().unwrap();
+                    match active.as_ref() {
+                        None => {
+                            *active = Some(Active {
+                                id,
+                                session_id: params["sessionId"].as_str().unwrap_or_default().into(),
+                                handler: handler.unwrap_or_else(|| self.0.handler.clone()),
+                                draining: false,
+                            });
+                            self.0.turn_changed.send_replace(id);
+                            guard.turn = true;
+                            break;
+                        }
+                        Some(turn) if !turn.draining => return Err(Error::Busy),
+                        Some(_) => {}
+                    }
+                }
+                tokio::select! {
+                    changed = tokio::time::timeout_at(deadline, changed.changed()) => match changed {
+                        Ok(Ok(())) => {}
+                        Ok(Err(_)) => return Err(Error::Closed),
+                        Err(_) => return Err(Error::Busy),
+                    },
+                    _ = closed.wait_for(|done| *done) => return Err(Error::Closed),
+                }
             }
-            *active = Some(Active {
-                id,
-                session_id: params["sessionId"].as_str().unwrap_or_default().into(),
-                handler: handler.unwrap_or_else(|| self.0.handler.clone()),
-            });
-            self.0.turn_changed.send_replace(id);
-            guard.turn = true;
         }
         let (written, write_result) = oneshot::channel();
-        queue(
+        let queued_frame = queue(
             &self.0,
             &json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}),
             Some(written),
-        )?;
+        );
+        drop(queued);
+        if let Err(error) = queued_frame {
+            // fx never saw the prompt, so there is nothing to cancel.
+            guard.complete = true;
+            return Err(error);
+        }
         let reply = async {
-            write_result.await.map_err(|_| Error::Closed)??;
+            write_result.await.unwrap_or(Err(Error::Closed))?;
             rx.await.map_err(|_| Error::Closed)?
         };
         // A control request's 60 s include the wait for fx to take the frame.
@@ -352,6 +389,7 @@ impl Harness {
                 .await
                 .map_err(|_| Error::Timeout)?
         };
+        // A prompt whose write failed or that fx answered needs no cancel.
         guard.complete = true;
         result
     }
@@ -397,14 +435,19 @@ impl Drop for RequestGuard<'_> {
             // queued after it and is not the turn it cancels.
             let mut active = self.inner.active.lock().unwrap();
             if active.as_ref().is_some_and(|turn| turn.id == self.id) {
-                let turn = active.take().unwrap();
-                self.inner.turn_changed.send_replace(0);
-                if !self.complete {
+                if self.complete {
+                    active.take();
+                } else {
+                    // fx still runs the turn until it answers the prompt; the
+                    // reader frees the slot then.
+                    let turn = active.as_mut().unwrap();
+                    turn.draining = true;
                     let _ = send(
                         self.inner,
                         &json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":turn.session_id}}),
                     );
                 }
+                self.inner.turn_changed.send_replace(0);
             }
         }
     }
@@ -508,6 +551,20 @@ fn dispatch(inner: &Arc<Inner>, mut message: Value, executor: &tokio::runtime::H
     if let Some(method) = message["method"].as_str().map(str::to_owned) {
         let params = message["params"].take();
         if let Some(id) = message.get("id").cloned() {
+            if inner
+                .active
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|turn| turn.draining)
+            {
+                // The host dropped this turn; answer at once so fx can end it.
+                let _ = send(
+                    inner,
+                    &json!({"jsonrpc":"2.0","id":id,"error":{"code":-32800,"message":"the prompt was cancelled"}}),
+                );
+                return;
+            }
             let weak = Arc::downgrade(inner);
             let mut closed = inner.closed.subscribe();
             let mut turn_changed = inner.turn_changed.subscribe();
@@ -564,6 +621,17 @@ fn dispatch(inner: &Arc<Inner>, mut message: Value, executor: &tokio::runtime::H
             });
         }
     } else if let Some(id) = message["id"].as_u64() {
+        {
+            // fx has answered a dropped prompt, so its turn is over.
+            let mut active = inner.active.lock().unwrap();
+            if active
+                .as_ref()
+                .is_some_and(|turn| turn.draining && turn.id == id)
+            {
+                active.take();
+                inner.turn_changed.send_replace(0);
+            }
+        }
         if let Some(reply) = inner.pending.lock().unwrap().remove(&id) {
             let result = if let Some(error) = message.get_mut("error") {
                 serde_json::from_value::<RpcError>(error.take())

@@ -86,3 +86,47 @@ async fn cancelling_a_turn_drops_the_host_future_and_keeps_session_usable() {
     .await
     .expect("cancellation timed out");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_prompt_right_after_a_dropped_prompt_waits_for_it_to_end() {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let model = support::Model::start(|n, _| {
+            if n == 0 {
+                support::tool("wait_for_host", json!({}))
+            } else {
+                support::text("resumed")
+            }
+        })
+        .await;
+        let root = tempfile::tempdir().unwrap();
+        let started = Arc::new(Notify::new());
+        let dropped = Arc::new(AtomicBool::new(false));
+        let harness = Harness::builder(root.path())
+            .native_tools(false)
+            .model("openai/gpt-5")
+            .base_url(&model.url)
+            .api_key("fixture-key")
+            .tool(BlockingTool {
+                started: started.clone(),
+                dropped: dropped.clone(),
+            })
+            .build()
+            .await
+            .unwrap();
+        let session = harness.session().await.unwrap();
+        let other = session.clone();
+        let prompt = tokio::spawn(async move { other.prompt("Wait for the host").await });
+        started.notified().await;
+        // Dropping the prompt cancels it; fx is still ending that turn when
+        // the next prompt is sent at once.
+        prompt.abort();
+        let _ = prompt.await;
+        assert_eq!(
+            session.prompt("Continue").await.unwrap().stop_reason,
+            "end_turn"
+        );
+        harness.shutdown().await.unwrap();
+    })
+    .await
+    .expect("the second prompt timed out");
+}

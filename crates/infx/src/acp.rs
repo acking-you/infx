@@ -153,12 +153,16 @@ impl Harness {
                         }
                         let harness = self.clone();
                         let peer = peer.clone();
+                        let (queued, frame_queued) = tokio::sync::oneshot::channel();
                         tasks.spawn(async move {
                             let result = harness
-                                .request_from(&method, params, Some(peer.clone()))
+                                .request_from(&method, params, Some(peer.clone()), Some(queued))
                                 .await;
                             let _ = peer.output.send(response(id, result)).await;
                         });
+                        // Keep the peer's later messages, such as a cancel,
+                        // behind this request's frame, as the peer sent them.
+                        let _ = frame_queued.await;
                     } else if initialized {
                         self.notify(&method, params)?;
                     }
