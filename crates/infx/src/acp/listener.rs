@@ -17,7 +17,7 @@ use tokio::{
 /// closed.
 const MAX_CONNECTIONS: usize = 32;
 /// Connections that may wait for their token or be refused at once. A new
-/// connection past this closes the oldest of them, so idle connections
+/// connection past this closes the one held longest, so idle connections
 /// cannot keep a client that sends its token at once from getting in, and
 /// refused ones cannot use up file descriptors.
 const MAX_HANDSHAKES: usize = 64;
@@ -43,9 +43,9 @@ impl Harness {
     /// with a `null` ID before it is closed, and so does an authenticated
     /// connection past the 32 served at once. At most 64 connections wait
     /// for their token or are being refused at once; a new one closes the
-    /// oldest. Other local users can reach a
-    /// loopback port, so the token is what keeps them from controlling the
-    /// harness. [`bridge_stdio`](super::bridge_stdio) sends it.
+    /// one held longest. Other local users can reach a loopback port, so the
+    /// token is what keeps them from controlling the harness.
+    /// [`bridge_stdio`](super::bridge_stdio) sends it.
     ///
     /// A failed accept, such as running out of file descriptors, does not
     /// stop the listener: it retries shortly and existing attachments stay.
@@ -96,7 +96,7 @@ struct Acceptor {
     /// Connections not served yet; an authenticated one comes back to be
     /// served.
     handshakes: JoinSet<Option<Authenticated>>,
-    /// The connections in `handshakes`, oldest first.
+    /// The connections in `handshakes`, held longest first.
     waiting: VecDeque<AbortHandle>,
 }
 impl Acceptor {
@@ -166,7 +166,7 @@ impl Acceptor {
     }
 
     /// Runs a connection that is not served yet, waiting for its token or
-    /// being refused, closing the oldest such connection when too many are
+    /// being refused, closing the one held longest when too many are
     /// held, so they cannot use up file descriptors.
     fn hold(&mut self, task: impl Future<Output = Option<Authenticated>> + Send + 'static) {
         self.waiting.retain(|handle| !handle.is_finished());
