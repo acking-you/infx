@@ -117,9 +117,20 @@ async def bridge_smoke(address, token_file, session):
             message(1, "initialize", {"protocolVersion": 1}), succeeds=False)
         assert not stdout, stdout
         assert b"refused the connection" in stderr, stderr
+    bridge = ["acp", "--connect", address, "--token-file", token_file]
+    # The last line may lack its newline; every reply still arrives.
+    stdout = await run_with_input(bridge, message(1, "initialize", {"protocolVersion": 1})
+        + message(2, "fx/turn/status", {"sessionId": session}).rstrip("\n"))
+    assert set(replies(stdout)) == {1, 2}, stdout
+    # A frame over 8 MiB stops the bridge; earlier requests keep their replies.
+    oversized = json.dumps({"jsonrpc": "2.0", "id": 2, "method": "nope/x",
+                            "params": "x" * (8 * 1024 * 1024)}) + "\n"
+    stdout, stderr = await run_with_input(
+        bridge, message(1, "initialize", {"protocolVersion": 1}) + oversized, succeeds=False)
+    assert set(replies(stdout)) == {1}, stdout
+    assert b"exceeds 8 MiB" in stderr, stderr
     # Nothing to send, or only notifications: the listener closing after
     # stdin ends is a normal end.
-    bridge = ["acp", "--connect", address, "--token-file", token_file]
     assert not await run_with_input(bridge, "")
     assert not await run_with_input(bridge, json.dumps({"jsonrpc": "2.0",
         "method": "session/cancel", "params": {"sessionId": session}}) + "\n")

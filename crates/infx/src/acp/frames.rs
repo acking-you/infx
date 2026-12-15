@@ -19,6 +19,8 @@ pub(super) async fn read_frame(reader: &mut (impl AsyncBufRead + Unpin)) -> Resu
         if available.is_empty() {
             return if data.iter().all(u8::is_ascii_whitespace) {
                 Ok(None)
+            } else if data.len() > MAX_FRAME {
+                Err(too_long())
             } else {
                 Ok(Some(serde_json::from_slice(&data)?))
             };
@@ -26,7 +28,7 @@ pub(super) async fn read_frame(reader: &mut (impl AsyncBufRead + Unpin)) -> Resu
         let end = available.iter().position(|byte| *byte == b'\n');
         let count = end.map_or(available.len(), |index| index + 1);
         if data.len() + count > MAX_FRAME + 1 {
-            return Err(Error::Invalid("ACP frame exceeds 8 MiB".into()));
+            return Err(too_long());
         }
         data.extend_from_slice(&available[..count]);
         reader.consume(count);
@@ -38,6 +40,10 @@ pub(super) async fn read_frame(reader: &mut (impl AsyncBufRead + Unpin)) -> Resu
             return Ok(Some(serde_json::from_slice(&data)?));
         }
     }
+}
+
+fn too_long() -> Error {
+    Error::Invalid("ACP frame exceeds 8 MiB".into())
 }
 
 /// Writes public events and this peer's frames until an error, or until
@@ -85,5 +91,23 @@ mod tests {
         assert!(read_frame(&mut blank).await.unwrap().is_none());
         let mut cut: &[u8] = b"{\"id\":";
         assert!(read_frame(&mut cut).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_frame_holds_8_mib_with_or_without_its_newline() {
+        // A string frame of an exact length.
+        let frame = |length: usize| {
+            let mut frame = vec![b'"'; length];
+            frame[1..length - 1].fill(b'x');
+            frame
+        };
+        for ending in [&b"\n"[..], b""] {
+            let mut fits = frame(MAX_FRAME);
+            fits.extend_from_slice(ending);
+            assert!(read_frame(&mut fits.as_slice()).await.unwrap().is_some());
+            let mut over = frame(MAX_FRAME + 1);
+            over.extend_from_slice(ending);
+            assert!(read_frame(&mut over.as_slice()).await.is_err());
+        }
     }
 }

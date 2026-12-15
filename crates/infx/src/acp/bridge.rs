@@ -190,7 +190,19 @@ struct Head {
 /// The ID of a JSON-RPC request (`request` set) or reply frame. As for the
 /// listener, only a string method makes a request.
 fn id_of(frame: &[u8], request: bool) -> Option<String> {
-    let head: Head = serde_json::from_slice(frame).ok()?;
+    if frame.trim_ascii_start().first() != Some(&b'{') {
+        return None;
+    }
+    // A repeated key fails the narrow parse; read it as the listener does,
+    // keeping the last value.
+    let head = serde_json::from_slice::<Head>(frame).or_else(|_| {
+        let mut message: Value = serde_json::from_slice(frame)?;
+        Ok::<_, serde_json::Error>(Head {
+            id: message["id"].take(),
+            method: message["method"].take(),
+        })
+    });
+    let head = head.ok()?;
     (!head.id.is_null() && head.method.is_string() == request).then(|| head.id.to_string())
 }
 
@@ -210,6 +222,7 @@ mod tests {
         pending.sent(br#"{"jsonrpc":"2.0","id":9,"result":{}}"#);
         pending.sent(b"not json");
         pending.sent(br#"{"jsonrpc":"2.0","id":7,"method":null}"#);
+        pending.sent(br#"[1,"initialize"]"#);
         assert_eq!(pending.count(), 3);
         // The listener's own requests and events are not replies.
         pending.answered(br#"{"jsonrpc":"2.0","id":1,"method":"session/request_permission"}"#);
@@ -221,6 +234,10 @@ mod tests {
         assert_eq!(pending.count(), 1);
         pending.answered(br#"{"jsonrpc":"2.0","id":"a","result":{}}"#);
         pending.answered(br#"{"jsonrpc":"2.0","id":"a","result":{}}"#);
+        assert_eq!(pending.count(), 0);
+        // A repeated key keeps its last value, as for the listener.
+        pending.sent(br#"{"jsonrpc":"2.0","id":1,"id":2,"method":"x"}"#);
+        pending.answered(br#"{"jsonrpc":"2.0","id":2,"result":{}}"#);
         assert_eq!(pending.count(), 0);
     }
 }
