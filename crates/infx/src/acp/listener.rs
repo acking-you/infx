@@ -16,10 +16,11 @@ use tokio::{
 /// Authenticated attachments served at once; later ones are told so and
 /// closed.
 const MAX_CONNECTIONS: usize = 32;
-/// Connections that may wait for their token or be refused at a time.
-/// Past this, the one that started waiting or being refused first is
-/// closed, so idle connections cannot keep a client that sends its token at
-/// once from getting in, and refused ones cannot use up file descriptors.
+/// Connections held at a time without being served: waiting for their
+/// token or being refused. Past this, the one held longest is closed (a
+/// busy refusal counts from when it is refused), so idle connections cannot
+/// keep a client that sends its token at once from getting in, and refused
+/// ones cannot use up file descriptors.
 const MAX_HELD: usize = 64;
 /// Pause after a failed accept. Running out of file descriptors fails every
 /// accept until one is freed, so retrying at once would spin.
@@ -43,9 +44,9 @@ impl Harness {
     /// with a `null` ID before it is closed, and so does an authenticated
     /// connection past the 32 served at once. At most 64 connections at a
     /// time wait for their token or are being refused; past that, the one
-    /// that started waiting or being refused first is closed. Other local
-    /// users can reach a loopback port, so the token is what keeps them from
-    /// controlling the harness.
+    /// held longest is closed (a refusal for being busy counts from when it
+    /// is refused). Other local users can reach a loopback port, so the
+    /// token is what keeps them from controlling the harness.
     /// [`bridge_stdio`](super::bridge_stdio) sends it.
     ///
     /// A failed accept, such as running out of file descriptors, does not
@@ -65,7 +66,7 @@ impl Harness {
             token: token.clone(),
             connections: JoinSet::new(),
             held: JoinSet::new(),
-            waiting: VecDeque::new(),
+            by_age: VecDeque::new(),
         };
         let task = tokio::spawn(acceptor.run(listener, stopping, self.closed()));
         Ok(Listener {
@@ -97,8 +98,9 @@ struct Acceptor {
     /// Connections not served yet; an authenticated one comes back to be
     /// served.
     held: JoinSet<Option<Authenticated>>,
-    /// The connections in `held`, held longest first.
-    waiting: VecDeque<AbortHandle>,
+    /// Abort handles of the tasks in `held`, held longest first; handles of
+    /// finished tasks are pruned on the next [`hold`](Self::hold).
+    by_age: VecDeque<AbortHandle>,
 }
 impl Acceptor {
     /// Runs until the listener is stopped or the harness closes, then
@@ -166,18 +168,18 @@ impl Acceptor {
             .spawn(async move { harness.serve_acp(read, write).await });
     }
 
-    /// Runs a connection that is not served yet, waiting for its token or
-    /// being refused, closing the one held longest when too many are
-    /// held, so they cannot use up file descriptors.
+    /// Runs `task` for a connection not served yet, one waiting for its
+    /// token or being refused. When [`MAX_HELD`] are already held, first
+    /// closes the one held longest.
     fn hold(&mut self, task: impl Future<Output = Option<Authenticated>> + Send + 'static) {
-        self.waiting.retain(|handle| !handle.is_finished());
-        if self.waiting.len() >= MAX_HELD {
-            if let Some(oldest) = self.waiting.pop_front() {
+        self.by_age.retain(|handle| !handle.is_finished());
+        if self.by_age.len() >= MAX_HELD {
+            if let Some(oldest) = self.by_age.pop_front() {
                 oldest.abort();
             }
         }
         let handle = self.held.spawn(task);
-        self.waiting.push_back(handle);
+        self.by_age.push_back(handle);
     }
 }
 
