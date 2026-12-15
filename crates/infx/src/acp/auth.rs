@@ -14,6 +14,9 @@ pub(super) const METHOD: &str = "infx/authenticate";
 /// What a client whose first line is not the right token reads before the
 /// connection closes.
 pub(super) const REFUSAL: &[u8] = b"{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32001,\"message\":\"the listener token is missing or wrong\"}}\n";
+/// What an authenticated client reads when the listener already serves
+/// its most connections, before the connection closes.
+pub(super) const BUSY: &[u8] = b"{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32002,\"message\":\"the listener is serving too many connections\"}}\n";
 /// The longest first line a client may send. Unauthenticated peers do not
 /// get the 8 MiB ACP frame budget.
 const MAX_LINE: usize = 1024;
@@ -65,24 +68,38 @@ fn same(left: &[u8], right: &[u8]) -> bool {
             == 0
 }
 
-/// Reads the first line, up to [`MAX_LINE`] bytes. `None` when the input
-/// ends or the line is longer.
-pub(super) async fn read_line(reader: &mut (impl AsyncBufRead + Unpin)) -> Result<Option<Vec<u8>>> {
+/// A connection's first line, as far as the handshake reads it.
+pub(super) enum First {
+    /// The line with its newline; a line cut short by the end of input is
+    /// returned as it is.
+    Line(Vec<u8>),
+    /// The line is longer than [`MAX_LINE`] bytes.
+    TooLong,
+    /// The input ended before any byte.
+    Ended,
+}
+
+/// Reads the first line, up to [`MAX_LINE`] bytes.
+pub(super) async fn read_line(reader: &mut (impl AsyncBufRead + Unpin)) -> Result<First> {
     let mut line = Vec::new();
     loop {
         let available = reader.fill_buf().await?;
         if available.is_empty() {
-            return Ok(None);
+            return Ok(if line.is_empty() {
+                First::Ended
+            } else {
+                First::Line(line)
+            });
         }
         let end = available.iter().position(|byte| *byte == b'\n');
         let count = end.map_or(available.len(), |index| index + 1);
         if line.len() + count > MAX_LINE {
-            return Ok(None);
+            return Ok(First::TooLong);
         }
         line.extend_from_slice(&available[..count]);
         reader.consume(count);
         if end.is_some() {
-            return Ok(Some(line));
+            return Ok(First::Line(line));
         }
     }
 }
@@ -124,11 +141,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_refusal_is_one_json_rpc_error() {
-        assert_eq!(REFUSAL.iter().filter(|byte| **byte == b'\n').count(), 1);
-        let refusal: Value = serde_json::from_slice(REFUSAL).unwrap();
-        assert_eq!(refusal["id"], Value::Null);
-        assert_eq!(refusal["error"]["code"], -32001);
+    fn refusals_are_one_json_rpc_error_each() {
+        for (line, code) in [(REFUSAL, -32001), (BUSY, -32002)] {
+            assert_eq!(line.iter().filter(|byte| **byte == b'\n').count(), 1);
+            let refusal: Value = serde_json::from_slice(line).unwrap();
+            assert_eq!(refusal["id"], Value::Null);
+            assert_eq!(refusal["error"]["code"], code);
+        }
     }
 
     #[test]
@@ -157,13 +176,21 @@ mod tests {
 
     #[tokio::test]
     async fn the_first_line_is_bounded() {
+        let line = |first| match first {
+            First::Line(line) => Some(line),
+            _ => None,
+        };
         let mut short: &[u8] = b"line\nrest";
-        assert_eq!(read_line(&mut short).await.unwrap().unwrap(), b"line\n");
+        let first = read_line(&mut short).await.unwrap();
+        assert_eq!(line(first).unwrap(), b"line\n");
         assert_eq!(short, b"rest");
         let long = vec![b'x'; MAX_LINE + 1];
-        assert!(read_line(&mut long.as_slice()).await.unwrap().is_none());
-        assert!(read_line(&mut &b""[..]).await.unwrap().is_none());
-        assert!(read_line(&mut &b"no newline"[..]).await.unwrap().is_none());
+        let first = read_line(&mut long.as_slice()).await.unwrap();
+        assert!(matches!(first, First::TooLong));
+        let first = read_line(&mut &b""[..]).await.unwrap();
+        assert!(matches!(first, First::Ended));
+        let first = read_line(&mut &b"no newline"[..]).await.unwrap();
+        assert_eq!(line(first).unwrap(), b"no newline");
     }
 
     #[test]

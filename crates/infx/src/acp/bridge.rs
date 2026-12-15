@@ -23,7 +23,7 @@ enum Ended {
 /// When stdin ends, the bridge tells the listener that no more requests
 /// follow and keeps copying replies to stdout until the listener closes
 /// the connection, so requests already sent are still answered. A wrong
-/// token is an error.
+/// token, or a listener already serving its most connections, is an error.
 pub async fn bridge_stdio(address: SocketAddr, token: &str) -> Result<()> {
     if !address.ip().is_loopback() {
         return Err(Error::Invalid("bridge target must be loopback".into()));
@@ -56,15 +56,23 @@ async fn deliver(read: OwnedReadHalf, stdout: &mut Stdout) -> Result<()> {
     if first == auth::REFUSAL {
         return Err(Error::Invalid("the listener refused the token".into()));
     }
+    if first == auth::BUSY {
+        return Err(Error::Invalid(
+            "the listener is serving too many connections".into(),
+        ));
+    }
     stdout.write_all(&first).await?;
     tokio::io::copy_buf(&mut read, stdout).await?;
     stdout.flush().await?;
     Ok(())
 }
 
-/// Copies requests to the listener, then half-closes the connection.
+/// Copies requests to the listener, then half-closes the connection, also
+/// when reading stdin fails, so the listener does not wait for more.
 async fn forward(stdin: &mut Stdin, write: &mut OwnedWriteHalf) -> Result<()> {
-    tokio::io::copy(stdin, write).await?;
-    write.shutdown().await?;
+    let copied = tokio::io::copy(stdin, write).await;
+    let closed = write.shutdown().await;
+    copied?;
+    closed?;
     Ok(())
 }

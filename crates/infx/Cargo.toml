@@ -17,7 +17,7 @@ serde_json.workspace = true
 tokio.workspace = true
 thiserror.workspace = true
 tempfile.workspace = true
-getrandom = "0.4"
+getrandom.workspace = true
 
 [lints]
 workspace = true

@@ -1,6 +1,6 @@
 //! The loopback TCP listener: accepts connections, checks each one's token,
 //! and serves it as an independent ACP attachment to the same harness.
-use super::auth;
+use super::auth::{self, First};
 use crate::{Error, Harness, Result};
 use std::{collections::VecDeque, net::SocketAddr, path::Path, sync::Arc, time::Duration};
 use tokio::{
@@ -13,12 +13,13 @@ use tokio::{
     task::{AbortHandle, JoinSet},
 };
 
-/// Authenticated attachments served at once; later ones are closed.
+/// Authenticated attachments served at once; later ones are told so and
+/// closed.
 const MAX_CONNECTIONS: usize = 32;
 /// Connections that may wait for their token at once. A new connection
 /// past this closes the oldest waiting one, so idle connections cannot
 /// keep a client that sends its token at once from getting in.
-const MAX_HANDSHAKES: usize = 8;
+const MAX_HANDSHAKES: usize = 64;
 /// Pause after a failed accept. Running out of file descriptors fails every
 /// accept until one is freed, so retrying at once would spin.
 const ACCEPT_RETRY: Duration = Duration::from_millis(100);
@@ -35,9 +36,11 @@ impl Harness {
     ///
     /// Each connection must first send the listener's [token](Listener::token)
     /// as `{"jsonrpc":"2.0","method":"infx/authenticate","params":{"token":"..."}}`
-    /// on one line, within 3 seconds; otherwise it is closed. A connection
-    /// whose first line is not the right token gets one JSON-RPC error with
-    /// a `null` ID before it is closed. Other local users can reach a
+    /// on one line, within 3 seconds; a connection that sends nothing in
+    /// time is closed. A connection whose first line is not the right token,
+    /// or is longer than 1 KiB, gets one JSON-RPC error with a `null` ID
+    /// before it is closed, and so does an authenticated connection past
+    /// the 32 served at once. Other local users can reach a
     /// loopback port, so the token is what keeps them from controlling the
     /// harness. [`bridge_stdio`](super::bridge_stdio) sends it.
     ///
@@ -112,8 +115,11 @@ impl Acceptor {
             };
             match step {
                 Step::Accepted(Ok((socket, _))) => self.greet(socket),
-                // A failed accept is most often a passing shortage, such as
-                // running out of file descriptors. Keep serving and retry.
+                // A connection that failed before it was accepted leaves the
+                // listener fine; try the next one at once.
+                Step::Accepted(Err(error)) if passing(&error) => {}
+                // Other failures are most often a shortage, such as running
+                // out of file descriptors. Keep serving and retry shortly.
                 Step::Accepted(Err(_)) => tokio::select! {
                     _ = &mut stopping => break,
                     _ = closed.wait_for(|done| *done) => break,
@@ -147,6 +153,10 @@ impl Acceptor {
 
     fn attach(&mut self, (read, write): Authenticated) {
         if self.connections.len() >= MAX_CONNECTIONS {
+            self.handshakes.spawn(async move {
+                refuse((read, write), auth::BUSY).await;
+                None
+            });
             return;
         }
         let harness = self.harness.clone();
@@ -155,24 +165,40 @@ impl Acceptor {
     }
 }
 
+/// Whether a failed accept concerns only the connection being accepted.
+fn passing(error: &std::io::Error) -> bool {
+    use std::io::ErrorKind::{ConnectionAborted, ConnectionReset, Interrupted};
+    matches!(
+        error.kind(),
+        ConnectionAborted | ConnectionReset | Interrupted
+    )
+}
+
 /// Reads a connection's first line. Returns the connection when it carries
 /// the token; tells a client that sent anything else, then closes it.
 async fn handshake(socket: TcpStream, token: Arc<str>) -> Option<Authenticated> {
-    let (read, mut write) = socket.into_split();
+    let (read, write) = socket.into_split();
     let mut read = BufReader::new(read);
     match tokio::time::timeout(HANDSHAKE_WAIT, auth::read_line(&mut read)).await {
-        Ok(Ok(Some(line))) if auth::accepts(&line, &token) => return Some((read, write)),
-        Ok(Ok(Some(_))) => {
-            let _ = write.write_all(auth::REFUSAL).await;
-            let _ = write.shutdown().await;
-            let mut rest = (&mut read).take(REFUSAL_DRAIN_BYTES);
-            let mut sink = tokio::io::sink();
-            let drain = tokio::io::copy(&mut rest, &mut sink);
-            let _ = tokio::time::timeout(REFUSAL_DRAIN, drain).await;
+        Ok(Ok(First::Line(line))) if auth::accepts(&line, &token) => Some((read, write)),
+        Ok(Ok(First::Line(_) | First::TooLong)) => {
+            refuse((read, write), auth::REFUSAL).await;
+            None
         }
-        _ => {}
+        _ => None,
     }
-    None
+}
+
+/// Sends `line`, closes the connection's output, and reads and drops its
+/// input briefly, so closing it does not reset the connection before the
+/// client reads the line.
+async fn refuse((mut read, mut write): Authenticated, line: &[u8]) {
+    let _ = write.write_all(line).await;
+    let _ = write.shutdown().await;
+    let mut rest = (&mut read).take(REFUSAL_DRAIN_BYTES);
+    let mut sink = tokio::io::sink();
+    let drain = tokio::io::copy(&mut rest, &mut sink);
+    let _ = tokio::time::timeout(REFUSAL_DRAIN, drain).await;
 }
 
 pub struct Listener {
@@ -191,7 +217,8 @@ impl Listener {
     }
     /// Writes the token to a new file at `path` that only the current user
     /// can read (mode 0600 on Unix). On Windows the file takes the folder's
-    /// permissions, so pick a folder that only the current user can read. A file already at `path` is replaced. Pass the path to
+    /// permissions, so pick a folder that only the current user can read.
+    /// A file already at `path` is replaced. Pass the path to
     /// `infx acp --connect --token-file`, or read it with
     /// [`read_token_file`](super::read_token_file).
     pub fn write_token_file(&self, path: impl AsRef<Path>) -> Result<()> {

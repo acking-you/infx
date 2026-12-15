@@ -176,11 +176,14 @@ async fn serve(
     };
     let result = if stdio || listener.is_none() {
         tokio::select! {
-            result = harness.serve_stdio() => {
-                if listener.is_some() {
-                    if let Err(error) = result { eprintln!("stdio attachment closed: {error}"); }
+            result = harness.serve_stdio() => match (result, &listener) {
+                // Listener clients keep working after stdio detaches.
+                (Err(error), Some(_)) => {
+                    eprintln!("stdio attachment closed: {error}");
                     interrupt().await.map_err(Error::from)
-                } else { result }
+                }
+                (Ok(()), Some(_)) => interrupt().await.map_err(Error::from),
+                (result, None) => result,
             },
             result = interrupt() => result.map_err(Error::from),
         }

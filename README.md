@@ -266,11 +266,14 @@ sends this line first, within 3 seconds:
 {"jsonrpc":"2.0","method":"infx/authenticate","params":{"token":"<token>"}}
 ```
 
-A connection whose first line is not the right token receives one JSON-RPC
-error with a `null` ID and is closed; `infx acp --connect` then exits with an
-error. A connection that sends nothing in time is closed without a reply. At
-most 8 connections wait for their token at once; a new one closes the oldest
-waiting one, so idle connections cannot lock out clients that hold the token.
+A connection whose first line is not the right token, or is longer than 1 KiB,
+receives one JSON-RPC error with a `null` ID and is closed; so does a client
+that authenticates while the listener already serves 32 connections. In either
+case `infx acp --connect` exits with an error. A connection that sends nothing
+in time is closed without a reply. At most 64 connections wait for their token
+at once; a new one closes the oldest waiting one, so idle connections cannot
+lock out clients that hold the token. A local process that floods the port with
+new connections can still crowd them out.
 A failed accept, such as running out of file descriptors, does not stop the
 listener; it retries and keeps its other connections.
 

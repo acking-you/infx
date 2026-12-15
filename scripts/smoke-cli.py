@@ -126,9 +126,13 @@ async def accept_failure_smoke(root):
         preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_NOFILE, (32, hard)))
     try:
         address, token_file = await startup(process)
-        host, port = address.rsplit(":", 1)
-        crowd = [await asyncio.open_connection(host, int(port)) for _ in range(40)]
+        # Authenticated clients keep their sockets, so more of them than the
+        # descriptor limit allows make accept fail until they leave.
+        crowd = [await connect(address, token_file) for _ in range(40)]
         await asyncio.sleep(1)
+        descriptors = pathlib.Path(f"/proc/{process.pid}/fd")
+        if descriptors.exists():
+            assert len(list(descriptors.iterdir())) >= 30, "the crowd never exhausted the limit"
         for _, write in crowd:
             write.close()
         await asyncio.sleep(1)

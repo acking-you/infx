@@ -341,6 +341,11 @@ async fn listener_closes_connections_without_its_token() {
         guess.send(initialize).await;
         assert_refused(&read_to_eof(&mut guess).await);
 
+        // A first line longer than the handshake reads.
+        let mut long = Client::connect_raw(listener.local_addr()).await;
+        long.send(json!({"padding":"x".repeat(2048)})).await;
+        assert_refused(&read_to_eof(&mut long).await);
+
         // The right token still works afterwards.
         let mut client = Client::connect(&listener).await;
         client.initialize().await;
@@ -385,6 +390,47 @@ async fn idle_connections_do_not_lock_out_a_client_with_the_token() {
     drop(idle);
     listener.shutdown().await.unwrap();
     harness.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_client_past_the_connection_cap_is_told_so() {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        let root = tempfile::tempdir().unwrap();
+        let harness = Harness::builder(root.path()).build().await.unwrap();
+        let listener = harness
+            .listen("127.0.0.1:0".parse().unwrap())
+            .await
+            .unwrap();
+        let mut served = Vec::new();
+        for _ in 0..32 {
+            let mut client = Client::connect(&listener).await;
+            client.initialize().await;
+            served.push(client);
+        }
+        let mut late = Client::connect(&listener).await;
+        let sent = read_to_eof(&mut late).await;
+        assert_refused(&sent);
+        assert!(sent.contains("too many connections"), "{sent}");
+        // A served client leaving makes room again.
+        drop(served.pop());
+        let mut client = loop {
+            let mut client = Client::connect(&listener).await;
+            client.send(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}})).await;
+            let mut line = String::new();
+            client.read.read_line(&mut line).await.unwrap();
+            if !line.contains("too many connections") {
+                assert!(line.contains("protocolVersion"), "{line}");
+                break client;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        client.finish().await;
+        drop(served);
+        listener.shutdown().await.unwrap();
+        harness.shutdown().await.unwrap();
+    })
+    .await
+    .expect("the connection cap test timed out");
 }
 
 #[tokio::test]
