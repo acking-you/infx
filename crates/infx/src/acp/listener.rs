@@ -36,9 +36,9 @@ impl Harness {
     ///
     /// Each connection must first send the listener's [token](Listener::token)
     /// as `{"jsonrpc":"2.0","method":"infx/authenticate","params":{"token":"..."}}`
-    /// on one line, within 3 seconds; a connection that sends nothing in
-    /// time is closed. A connection whose first line is not the right token,
-    /// or is longer than 1 KiB, gets one JSON-RPC error with a `null` ID
+    /// on one line, within 3 seconds; a connection that does not finish
+    /// that line in time is closed. A connection whose first line is not
+    /// the right token, or is longer than 1 KiB, gets one JSON-RPC error with a `null` ID
     /// before it is closed, and so does an authenticated connection past
     /// the 32 served at once. Other local users can reach a
     /// loopback port, so the token is what keeps them from controlling the
@@ -152,6 +152,9 @@ impl Acceptor {
     }
 
     fn attach(&mut self, (read, write): Authenticated) {
+        // Count only attachments still served, not ones that ended but
+        // were not yet collected.
+        while self.connections.try_join_next().is_some() {}
         if self.connections.len() >= MAX_CONNECTIONS {
             self.handshakes.spawn(async move {
                 refuse((read, write), auth::BUSY).await;

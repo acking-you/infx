@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import pathlib
+import shutil
 import signal
 import subprocess
 import sys
@@ -110,7 +111,19 @@ async def bridge_smoke(address, token_file, session):
             ["acp", "--connect", address, "--token-file", str(wrong)],
             message(1, "initialize", {"protocolVersion": 1}), succeeds=False)
         assert not stdout, stdout
-        assert b"refused the token" in stderr, stderr
+        assert b"refused the connection" in stderr, stderr
+
+
+def descriptor_count(pid):
+    """Open file descriptors of `pid`, or None where they cannot be counted."""
+    descriptors = pathlib.Path(f"/proc/{pid}/fd")
+    if descriptors.exists():
+        return len(list(descriptors.iterdir()))
+    if shutil.which("lsof"):
+        listed = subprocess.run(["lsof", "-a", "-p", str(pid), "-d", "0-1023", "-F", "f"],
+                                capture_output=True, text=True).stdout
+        return sum(1 for line in listed.splitlines() if line.startswith("f"))
+    return None
 
 
 async def accept_failure_smoke(root):
@@ -130,9 +143,8 @@ async def accept_failure_smoke(root):
         # descriptor limit allows make accept fail until they leave.
         crowd = [await connect(address, token_file) for _ in range(40)]
         await asyncio.sleep(1)
-        descriptors = pathlib.Path(f"/proc/{process.pid}/fd")
-        if descriptors.exists():
-            assert len(list(descriptors.iterdir())) >= 30, "the crowd never exhausted the limit"
+        held = descriptor_count(process.pid)
+        assert held is None or held >= 30, f"the crowd never exhausted the limit: {held}"
         for _, write in crowd:
             write.close()
         await asyncio.sleep(1)

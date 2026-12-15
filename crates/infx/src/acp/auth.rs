@@ -14,6 +14,20 @@ pub(super) const METHOD: &str = "infx/authenticate";
 /// What a client whose first line is not the right token reads before the
 /// connection closes.
 pub(super) const REFUSAL: &[u8] = b"{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32001,\"message\":\"the listener token is missing or wrong\"}}\n";
+/// The message of `line` when it is one of the listener's refusals: a
+/// JSON-RPC error with a `null` ID and a refusal code.
+pub(super) fn refusal(line: &[u8]) -> Option<String> {
+    let message: Value = serde_json::from_slice(line).ok()?;
+    let code = message["error"]["code"].as_i64()?;
+    let refused = message.get("id") == Some(&Value::Null) && matches!(code, -32002..=-32001);
+    refused.then(|| {
+        message["error"]["message"]
+            .as_str()
+            .unwrap_or("refused")
+            .to_owned()
+    })
+}
+
 /// What an authenticated client reads when the listener already serves
 /// its most connections, before the connection closes.
 pub(super) const BUSY: &[u8] = b"{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32002,\"message\":\"the listener is serving too many connections\"}}\n";
@@ -93,7 +107,8 @@ pub(super) async fn read_line(reader: &mut (impl AsyncBufRead + Unpin)) -> Resul
         }
         let end = available.iter().position(|byte| *byte == b'\n');
         let count = end.map_or(available.len(), |index| index + 1);
-        if line.len() + count > MAX_LINE {
+        // The newline does not count toward the limit.
+        if line.len() + count > MAX_LINE + usize::from(end.is_some()) {
             return Ok(First::TooLong);
         }
         line.extend_from_slice(&available[..count]);
@@ -108,9 +123,19 @@ pub(super) async fn read_line(reader: &mut (impl AsyncBufRead + Unpin)) -> Resul
 /// An existing file at `path` is replaced; a symbolic link there is
 /// removed, never followed.
 pub(super) fn write_token_file(path: &Path, token: &str) -> Result<()> {
+    write_private(path, token).map_err(|error| in_file(path, error))
+}
+
+/// Names the token file in an error about it.
+fn in_file(path: &Path, error: std::io::Error) -> Error {
+    let message = format!("token file {}: {error}", path.display());
+    Error::Io(std::io::Error::new(error.kind(), message))
+}
+
+fn write_private(path: &Path, token: &str) -> std::io::Result<()> {
     use std::io::Write;
     match std::fs::remove_file(path) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
         _ => {}
     }
     let mut options = std::fs::OpenOptions::new();
@@ -129,7 +154,8 @@ pub(super) fn write_token_file(path: &Path, token: &str) -> Result<()> {
 
 /// Reads a token written by [`write_token_file`], or by hand.
 pub(super) fn read_token_file(path: &Path) -> Result<String> {
-    let token = std::fs::read_to_string(path)?.trim().to_owned();
+    let token = std::fs::read_to_string(path).map_err(|error| in_file(path, error))?;
+    let token = token.trim().to_owned();
     if token.is_empty() {
         return Err(Error::Invalid(format!("{} holds no token", path.display())));
     }
@@ -142,7 +168,11 @@ mod tests {
 
     #[test]
     fn refusals_are_one_json_rpc_error_each() {
+        assert!(refusal(br#"{"jsonrpc":"2.0","id":1,"result":{}}"#).is_none());
+        assert!(refusal(br#"{"jsonrpc":"2.0","id":7,"error":{"code":-32001}}"#).is_none());
+        assert!(refusal(b"not json").is_none());
         for (line, code) in [(REFUSAL, -32001), (BUSY, -32002)] {
+            assert!(refusal(line).is_some());
             assert_eq!(line.iter().filter(|byte| **byte == b'\n').count(), 1);
             let refusal: Value = serde_json::from_slice(line).unwrap();
             assert_eq!(refusal["id"], Value::Null);
@@ -184,6 +214,10 @@ mod tests {
         let first = read_line(&mut short).await.unwrap();
         assert_eq!(line(first).unwrap(), b"line\n");
         assert_eq!(short, b"rest");
+        let mut longest = vec![b'x'; MAX_LINE];
+        longest.push(b'\n');
+        let first = read_line(&mut longest.as_slice()).await.unwrap();
+        assert_eq!(line(first).unwrap().len(), MAX_LINE + 1);
         let long = vec![b'x'; MAX_LINE + 1];
         let first = read_line(&mut long.as_slice()).await.unwrap();
         assert!(matches!(first, First::TooLong));

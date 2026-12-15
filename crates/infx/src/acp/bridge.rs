@@ -48,18 +48,15 @@ pub async fn bridge_stdio(address: SocketAddr, token: &str) -> Result<()> {
 }
 
 /// Copies the listener's output to stdout, after checking that its first
-/// line is not the refusal of the token.
+/// line is not a refusal of the connection.
 async fn deliver(read: OwnedReadHalf, stdout: &mut Stdout) -> Result<()> {
     let mut read = BufReader::new(read);
     let mut first = Vec::new();
     read.read_until(b'\n', &mut first).await?;
-    if first == auth::REFUSAL {
-        return Err(Error::Invalid("the listener refused the token".into()));
-    }
-    if first == auth::BUSY {
-        return Err(Error::Invalid(
-            "the listener is serving too many connections".into(),
-        ));
+    if let Some(message) = auth::refusal(&first) {
+        return Err(Error::Invalid(format!(
+            "the listener refused the connection: {message}"
+        )));
     }
     stdout.write_all(&first).await?;
     tokio::io::copy_buf(&mut read, stdout).await?;

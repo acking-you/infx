@@ -269,8 +269,8 @@ sends this line first, within 3 seconds:
 A connection whose first line is not the right token, or is longer than 1 KiB,
 receives one JSON-RPC error with a `null` ID and is closed; so does a client
 that authenticates while the listener already serves 32 connections. In either
-case `infx acp --connect` exits with an error. A connection that sends nothing
-in time is closed without a reply. At most 64 connections wait for their token
+case `infx acp --connect` exits with an error. A connection that does not finish
+its first line in time is closed without a reply. At most 64 connections wait for their token
 at once; a new one closes the oldest waiting one, so idle connections cannot
 lock out clients that hold the token. A local process that floods the port with
 new connections can still crowd them out.
