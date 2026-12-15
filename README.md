@@ -282,6 +282,8 @@ requests it already sent, then closes; permission prompts to that client fail.
 A TCP client that exits ends its input the same way, so its turn runs until it
 finishes or a reply fails to send. A broken connection cancels that client's
 prompts. Either way the engine, provider setup, and saved session remain.
+`infx acp --connect` fails if the listener closes before its input ends or with
+requests unanswered.
 
 One harness has **one loaded session and one active root turn**. Creating or
 loading a session changes that shared selection for every attachment. Use
