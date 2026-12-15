@@ -217,12 +217,14 @@ tool, streams cited answers, and restores conversations after a process restart.
 let session = harness.session().await?;
 let listener = harness.listen("127.0.0.1:7788".parse().unwrap()).await?;
 // Clients prove access with the listener's token; hand it over privately.
-listener.write_token_file(harness.state_dir().join("acp.token"))?;
+let token_file = harness.state_dir().join("acp-7788.token");
+listener.write_token_file(&token_file)?;
 
 // An ACP client can now control the session created by the SDK.
 let status = session.status().await?;
 println!("{status}");
 
+listener.remove_token_file(&token_file)?;
 listener.shutdown().await?; // Detach clients; keep the harness alive.
 harness.shutdown().await
 # }
@@ -233,12 +235,12 @@ harness.shutdown().await
 infx acp --stdio --workspace . --state-dir ./agent-state
 
 # A listener, or stdio and a listener attached to the same engine.
-# The listener writes its token to ./agent-state/acp.token.
+# The listener writes its token to ./agent-state/acp-7788.token.
 infx acp --listen 127.0.0.1:7788 --workspace . --state-dir ./agent-state
 infx acp --stdio --listen 127.0.0.1:7788 --workspace . --state-dir ./agent-state
 
 # Connect a stdio-only ACP client to the existing listener
-infx acp --connect 127.0.0.1:7788 --token-file ./agent-state/acp.token
+infx acp --connect 127.0.0.1:7788 --token-file ./agent-state/acp-7788.token
 ```
 
 These installed-binary commands correspond to `cargo run --bin infx -- ...`
@@ -252,19 +254,25 @@ are rejected. Network framing is an INFX transport extension, not a claim that
 every ACP client supports TCP natively.
 
 Each listener draws a new random token. `--listen` writes it to `--token-file`,
-by default `acp.token` in the state directory, readable only by the current
-user on Unix (on Windows the file takes its folder's permissions), and removes
-it on shutdown. `infx acp --connect` reads it from `--token-file` or the
-`INFX_ACP_TOKEN` variable. A client that connects directly sends this line
-first, within 10 seconds:
+by default `acp-<PORT>.token` in the state directory. On Unix only the current
+user can read it. On Windows the file takes its folder's permissions, so keep
+the state directory, or the `--token-file` folder, private to your account. On
+shutdown the listener removes the file unless another listener has since
+written its own token there. `infx acp --connect` reads the token from
+`--token-file` or the `INFX_ACP_TOKEN` variable. A client that connects directly
+sends this line first, within 3 seconds:
 
 ```json
 {"jsonrpc":"2.0","method":"infx/authenticate","params":{"token":"<token>"}}
 ```
 
-A connection with a missing or wrong token is closed without a reply. A failed
-accept, such as running out of file descriptors, does not stop the listener; it
-retries and keeps its other connections.
+A connection whose first line is not the right token receives one JSON-RPC
+error with a `null` ID and is closed; `infx acp --connect` then exits with an
+error. A connection that sends nothing in time is closed without a reply. At
+most 8 connections wait for their token at once; a new one closes the oldest
+waiting one, so idle connections cannot lock out clients that hold the token.
+A failed accept, such as running out of file descriptors, does not stop the
+listener; it retries and keeps its other connections.
 
 Each attachment initializes independently and owns its request IDs. Replies
 return to their caller; public events are broadcast. Permission requests go to
@@ -272,8 +280,10 @@ the client that started the turn, or the SDK's configured `ClientHandler`.
 When a client ends its input, as `echo ... | infx acp` does at end of file,
 INFX still answers the requests it already sent, then closes; requests that wait
 on that client's reply, such as permission prompts, fail. A broken connection
-cancels that client's outstanding prompts. Either way the engine, provider
-configuration, and saved session remain.
+cancels that client's outstanding prompts. A TCP client that exits closes its
+side cleanly, which reads as the end of its input, so a turn it started keeps
+running until it finishes or a reply to the gone client fails to send. Either
+way the engine, provider configuration, and saved session remain.
 
 One harness has **one loaded session and one active root turn**. Creating or
 loading a session changes that shared selection for every attachment. Use

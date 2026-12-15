@@ -51,6 +51,10 @@ impl Harness {
     /// failed read or write disconnects the peer and cancels its pending
     /// prompts, while saved sessions, provider state, and other attachments
     /// remain live.
+    ///
+    /// A TCP client that exits closes its side cleanly, which reads as the
+    /// end of its input: its requests keep running, with no time limit,
+    /// until they finish or a write to the gone client fails.
     pub async fn serve_acp<R, W>(&self, read: R, write: W) -> Result<()>
     where
         R: AsyncRead + Unpin + Send,

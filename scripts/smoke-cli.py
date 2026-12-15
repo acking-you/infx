@@ -74,14 +74,17 @@ async def connect(address, token_file):
     return read, write
 
 
-async def run_with_input(args, data):
+async def run_with_input(args, data, succeeds=True):
     process = await asyncio.create_subprocess_exec(
         binary, *args, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE, limit=1024 * 1024)
     stdout, stderr = await asyncio.wait_for(process.communicate(data.encode()), timeout=30)
-    assert process.returncode == 0, stderr
-    assert not stderr, stderr
-    return stdout
+    if succeeds:
+        assert process.returncode == 0, stderr
+        assert not stderr, stderr
+        return stdout
+    assert process.returncode != 0, (stdout, stderr)
+    return stdout, stderr
 
 
 async def stdio_eof_smoke(root):
@@ -103,9 +106,11 @@ async def bridge_smoke(address, token_file, session):
     with tempfile.TemporaryDirectory() as directory:
         wrong = pathlib.Path(directory) / "wrong.token"
         wrong.write_text("0" * 64)
-        stdout = await run_with_input(["acp", "--connect", address, "--token-file", str(wrong)],
-            message(1, "initialize", {"protocolVersion": 1}))
+        stdout, stderr = await run_with_input(
+            ["acp", "--connect", address, "--token-file", str(wrong)],
+            message(1, "initialize", {"protocolVersion": 1}), succeeds=False)
         assert not stdout, stdout
+        assert b"refused the token" in stderr, stderr
 
 
 async def accept_failure_smoke(root):

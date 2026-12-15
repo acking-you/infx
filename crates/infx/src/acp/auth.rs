@@ -11,6 +11,9 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt};
 
 /// The notification that carries the token.
 pub(super) const METHOD: &str = "infx/authenticate";
+/// What a client whose first line is not the right token reads before the
+/// connection closes.
+pub(super) const REFUSAL: &[u8] = b"{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32001,\"message\":\"the listener token is missing or wrong\"}}\n";
 /// The longest first line a client may send. Unauthenticated peers do not
 /// get the 8 MiB ACP frame budget.
 const MAX_LINE: usize = 1024;
@@ -119,6 +122,14 @@ pub(super) fn read_token_file(path: &Path) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_refusal_is_one_json_rpc_error() {
+        assert_eq!(REFUSAL.iter().filter(|byte| **byte == b'\n').count(), 1);
+        let refusal: Value = serde_json::from_slice(REFUSAL).unwrap();
+        assert_eq!(refusal["id"], Value::Null);
+        assert_eq!(refusal["error"]["code"], -32001);
+    }
 
     #[test]
     fn tokens_are_long_hex_and_differ() {

@@ -4,8 +4,11 @@ use super::auth;
 use crate::{Error, Result};
 use std::net::SocketAddr;
 use tokio::{
-    io::{AsyncWriteExt, Stdin},
-    net::{TcpStream, tcp::OwnedWriteHalf},
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Stdin, Stdout},
+    net::{
+        TcpStream,
+        tcp::{OwnedReadHalf, OwnedWriteHalf},
+    },
 };
 
 /// Which direction finished first.
@@ -19,21 +22,19 @@ enum Ended {
 ///
 /// When stdin ends, the bridge tells the listener that no more requests
 /// follow and keeps copying replies to stdout until the listener closes
-/// the connection, so requests already sent are still answered.
+/// the connection, so requests already sent are still answered. A wrong
+/// token is an error.
 pub async fn bridge_stdio(address: SocketAddr, token: &str) -> Result<()> {
     if !address.ip().is_loopback() {
         return Err(Error::Invalid("bridge target must be loopback".into()));
     }
     let socket = TcpStream::connect(address).await?;
     let _ = socket.set_nodelay(true);
-    let (mut read, mut write) = socket.into_split();
+    let (read, mut write) = socket.into_split();
     write.write_all(&auth::handshake(token)).await?;
     let mut stdin = tokio::io::stdin();
     let mut stdout = tokio::io::stdout();
-    let replies = async {
-        tokio::io::copy(&mut read, &mut stdout).await?;
-        stdout.flush().await.map_err(Error::from)
-    };
+    let replies = deliver(read, &mut stdout);
     tokio::pin!(replies);
     let ended = tokio::select! {
         result = &mut replies => Ended::Replies(result),
@@ -41,11 +42,24 @@ pub async fn bridge_stdio(address: SocketAddr, token: &str) -> Result<()> {
     };
     match ended {
         Ended::Replies(result) => result,
-        Ended::Requests(result) => {
-            result?;
-            replies.await
-        }
+        // A refusal explains a failed write better than the write error.
+        Ended::Requests(result) => replies.await.and(result),
     }
+}
+
+/// Copies the listener's output to stdout, after checking that its first
+/// line is not the refusal of the token.
+async fn deliver(read: OwnedReadHalf, stdout: &mut Stdout) -> Result<()> {
+    let mut read = BufReader::new(read);
+    let mut first = Vec::new();
+    read.read_until(b'\n', &mut first).await?;
+    if first == auth::REFUSAL {
+        return Err(Error::Invalid("the listener refused the token".into()));
+    }
+    stdout.write_all(&first).await?;
+    tokio::io::copy_buf(&mut read, stdout).await?;
+    stdout.flush().await?;
+    Ok(())
 }
 
 /// Copies requests to the listener, then half-closes the connection.
