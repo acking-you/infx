@@ -16,11 +16,11 @@ use tokio::{
 /// Authenticated attachments served at once; later ones are told so and
 /// closed.
 const MAX_CONNECTIONS: usize = 32;
-/// Connections that may wait for their token or be refused at once. A new
-/// connection past this closes the one held longest, so idle connections
-/// cannot keep a client that sends its token at once from getting in, and
-/// refused ones cannot use up file descriptors.
-const MAX_HANDSHAKES: usize = 64;
+/// Connections that may wait for their token or be refused at a time.
+/// Past this, the one that started waiting or being refused first is
+/// closed, so idle connections cannot keep a client that sends its token at
+/// once from getting in, and refused ones cannot use up file descriptors.
+const MAX_HELD: usize = 64;
 /// Pause after a failed accept. Running out of file descriptors fails every
 /// accept until one is freed, so retrying at once would spin.
 const ACCEPT_RETRY: Duration = Duration::from_millis(100);
@@ -41,10 +41,11 @@ impl Harness {
     /// that line in time is closed. A connection whose first line is not
     /// the right token, or is longer than 1 KiB, gets one JSON-RPC error
     /// with a `null` ID before it is closed, and so does an authenticated
-    /// connection past the 32 served at once. At most 64 connections wait
-    /// for their token or are being refused at once; a new one closes the
-    /// one held longest. Other local users can reach a loopback port, so the
-    /// token is what keeps them from controlling the harness.
+    /// connection past the 32 served at once. At most 64 connections at a
+    /// time wait for their token or are being refused; past that, the one
+    /// that started waiting or being refused first is closed. Other local
+    /// users can reach a loopback port, so the token is what keeps them from
+    /// controlling the harness.
     /// [`bridge_stdio`](super::bridge_stdio) sends it.
     ///
     /// A failed accept, such as running out of file descriptors, does not
@@ -63,7 +64,7 @@ impl Harness {
             harness: self.clone(),
             token: token.clone(),
             connections: JoinSet::new(),
-            handshakes: JoinSet::new(),
+            held: JoinSet::new(),
             waiting: VecDeque::new(),
         };
         let task = tokio::spawn(acceptor.run(listener, stopping, self.closed()));
@@ -95,8 +96,8 @@ struct Acceptor {
     connections: JoinSet<Result<()>>,
     /// Connections not served yet; an authenticated one comes back to be
     /// served.
-    handshakes: JoinSet<Option<Authenticated>>,
-    /// The connections in `handshakes`, held longest first.
+    held: JoinSet<Option<Authenticated>>,
+    /// The connections in `held`, held longest first.
     waiting: VecDeque<AbortHandle>,
 }
 impl Acceptor {
@@ -113,7 +114,7 @@ impl Acceptor {
                 _ = &mut stopping => break,
                 _ = closed.wait_for(|done| *done) => break,
                 _ = self.connections.join_next(), if !self.connections.is_empty() => Step::Idle,
-                done = self.handshakes.join_next(), if !self.handshakes.is_empty() => match done {
+                done = self.held.join_next(), if !self.held.is_empty() => match done {
                     Some(Ok(Some(authenticated))) => Step::Authenticated(authenticated),
                     _ => Step::Idle,
                 },
@@ -135,14 +136,14 @@ impl Acceptor {
                 Step::Idle => {}
             }
         }
-        self.handshakes.abort_all();
+        self.held.abort_all();
         self.connections.abort_all();
-        while self.handshakes.join_next().await.is_some() {}
+        while self.held.join_next().await.is_some() {}
         while self.connections.join_next().await.is_some() {}
         Ok(())
     }
 
-    /// Waits for a new connection's token.
+    /// Starts waiting for a new connection's token.
     fn greet(&mut self, socket: TcpStream) {
         // Nagle only adds latency; a socket that refuses the option works.
         let _ = socket.set_nodelay(true);
@@ -170,12 +171,12 @@ impl Acceptor {
     /// held, so they cannot use up file descriptors.
     fn hold(&mut self, task: impl Future<Output = Option<Authenticated>> + Send + 'static) {
         self.waiting.retain(|handle| !handle.is_finished());
-        if self.waiting.len() >= MAX_HANDSHAKES {
+        if self.waiting.len() >= MAX_HELD {
             if let Some(oldest) = self.waiting.pop_front() {
                 oldest.abort();
             }
         }
-        let handle = self.handshakes.spawn(task);
+        let handle = self.held.spawn(task);
         self.waiting.push_back(handle);
     }
 }
