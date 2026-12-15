@@ -2,9 +2,10 @@
 //! forwarded to a running listener.
 use super::auth;
 use crate::{Error, Result};
-use std::net::SocketAddr;
+use serde_json::Value;
+use std::{collections::HashMap, net::SocketAddr, sync::Mutex};
 use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Stdin, Stdout},
+    io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader, Stdout},
     net::{
         TcpStream,
         tcp::{OwnedReadHalf, OwnedWriteHalf},
@@ -23,8 +24,9 @@ enum Ended {
 /// When stdin ends, the bridge tells the listener that no more requests
 /// follow and keeps copying replies to stdout until the listener closes
 /// the connection, so requests already sent are still answered. A wrong
-/// token, a listener already serving its most connections, and a listener
-/// that closes the connection before stdin ends are errors.
+/// token, a listener already serving its most connections, a listener that
+/// closes the connection before stdin ends, and one that closes it with
+/// requests still unanswered are errors.
 ///
 /// It reads the process's stdin, and a blocked read of stdin cannot be
 /// cancelled, so a program should exit once this returns rather than wait
@@ -37,15 +39,16 @@ pub async fn bridge_stdio(address: SocketAddr, token: &str) -> Result<()> {
     let _ = socket.set_nodelay(true);
     let (read, mut write) = socket.into_split();
     write.write_all(&auth::handshake(token)).await?;
-    let mut stdin = tokio::io::stdin();
+    let pending = Pending::default();
+    let mut stdin = BufReader::new(tokio::io::stdin());
     let mut stdout = tokio::io::stdout();
-    let replies = deliver(read, &mut stdout);
+    let replies = deliver(read, &mut stdout, &pending);
     tokio::pin!(replies);
     // Requests first: once stdin has ended, the listener closing is normal,
     // even in the same poll.
     let ended = tokio::select! {
         biased;
-        result = forward(&mut stdin, &mut write) => Ended::Requests(result),
+        result = forward(&mut stdin, &mut write, &pending) => Ended::Requests(result),
         result = &mut replies => Ended::Replies(result),
     };
     match ended {
@@ -56,33 +59,143 @@ pub async fn bridge_stdio(address: SocketAddr, token: &str) -> Result<()> {
         )),
         Ended::Replies(Err(error)) => Err(error),
         // A refusal explains a failed write better than the write error.
-        Ended::Requests(result) => replies.await.and(result),
+        Ended::Requests(result) => {
+            replies.await?;
+            result?;
+            match pending.count() {
+                0 => Ok(()),
+                left => Err(Error::Invalid(format!(
+                    "the listener closed the connection with {left} requests unanswered"
+                ))),
+            }
+        }
     }
 }
 
 /// Copies the listener's output to stdout, after checking that its first
-/// line is not a refusal of the connection.
-async fn deliver(read: OwnedReadHalf, stdout: &mut Stdout) -> Result<()> {
+/// line is not a refusal of the connection, and notes each reply.
+async fn deliver(read: OwnedReadHalf, stdout: &mut Stdout, pending: &Pending) -> Result<()> {
     let mut read = BufReader::new(read);
-    let mut first = Vec::new();
-    read.read_until(b'\n', &mut first).await?;
-    if let Some(message) = auth::refusal(&first) {
+    let mut line = Vec::new();
+    read.read_until(b'\n', &mut line).await?;
+    if let Some(message) = auth::refusal(&line) {
         return Err(Error::Invalid(format!(
             "the listener refused the connection: {message}"
         )));
     }
-    stdout.write_all(&first).await?;
-    tokio::io::copy_buf(&mut read, stdout).await?;
-    stdout.flush().await?;
-    Ok(())
+    let copied = async {
+        while !line.is_empty() {
+            pending.answered(&line);
+            stdout.write_all(&line).await?;
+            line.clear();
+            read.read_until(b'\n', &mut line).await?;
+        }
+        Ok::<_, Error>(())
+    }
+    .await;
+    // Write out what arrived, even when the connection then failed.
+    let flushed = stdout.flush().await;
+    copied?;
+    Ok(flushed?)
 }
 
-/// Copies requests to the listener, then half-closes the connection, also
-/// when reading stdin fails, so the listener does not wait for more.
-async fn forward(stdin: &mut Stdin, write: &mut OwnedWriteHalf) -> Result<()> {
-    let copied = tokio::io::copy(stdin, write).await;
+/// Copies requests to the listener, noting each one, then half-closes the
+/// connection, also when reading stdin fails, so the listener does not wait
+/// for more.
+async fn forward(
+    stdin: &mut (impl AsyncBufRead + Unpin),
+    write: &mut OwnedWriteHalf,
+    pending: &Pending,
+) -> Result<()> {
+    let copied = async {
+        let mut line = Vec::new();
+        while stdin.read_until(b'\n', &mut line).await? > 0 {
+            pending.sent(&line);
+            write.write_all(&line).await?;
+            line.clear();
+        }
+        Ok::<_, Error>(())
+    }
+    .await;
     let closed = write.shutdown().await;
     copied?;
-    closed?;
-    Ok(())
+    Ok(closed?)
+}
+
+/// The IDs of requests sent through the bridge and not yet answered, each
+/// with how many requests use it. Frames that are not JSON are not counted;
+/// the listener answers those with an error or closes.
+#[derive(Default)]
+struct Pending(Mutex<HashMap<String, usize>>);
+
+impl Pending {
+    /// Notes a frame from the client: a request when it has a method and an
+    /// ID.
+    fn sent(&self, frame: &[u8]) {
+        if let Some(id) = id_of(frame, true) {
+            *self.ids().entry(id).or_default() += 1;
+        }
+    }
+
+    /// Notes a frame from the listener: a reply when it has an ID and no
+    /// method.
+    fn answered(&self, frame: &[u8]) {
+        let Some(id) = id_of(frame, false) else {
+            return;
+        };
+        let mut ids = self.ids();
+        if let Some(count) = ids.get_mut(&id) {
+            *count -= 1;
+            if *count == 0 {
+                ids.remove(&id);
+            }
+        }
+    }
+
+    fn count(&self) -> usize {
+        self.ids().values().sum()
+    }
+
+    fn ids(&self) -> std::sync::MutexGuard<'_, HashMap<String, usize>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+/// The ID of a JSON-RPC request (`request` set) or reply frame.
+fn id_of(frame: &[u8], request: bool) -> Option<String> {
+    let message: Value = serde_json::from_slice(frame).ok()?;
+    let id = message.get("id").filter(|id| !id.is_null())?;
+    (message.get("method").is_some() == request).then(|| id.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pending_counts_requests_until_their_replies() {
+        let pending = Pending::default();
+        pending.sent(br#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#);
+        pending.sent(br#"{"jsonrpc":"2.0","id":"a","method":"session/new"}"#);
+        pending.sent(br#"{"jsonrpc":"2.0","id":"a","method":"session/new"}"#);
+        // Notifications, replies to the listener's requests, and other text
+        // are not requests.
+        pending.sent(br#"{"jsonrpc":"2.0","method":"session/cancel"}"#);
+        pending.sent(br#"{"jsonrpc":"2.0","id":9,"result":{}}"#);
+        pending.sent(b"not json");
+        assert_eq!(pending.count(), 3);
+        // The listener's own requests and events are not replies.
+        pending.answered(br#"{"jsonrpc":"2.0","id":1,"method":"session/request_permission"}"#);
+        pending.answered(br#"{"jsonrpc":"2.0","method":"session/update"}"#);
+        pending.answered(br#"{"jsonrpc":"2.0","id":null,"error":{}}"#);
+        assert_eq!(pending.count(), 3);
+        pending.answered(br#"{"jsonrpc":"2.0","id":1,"result":{}}"#);
+        pending.answered(br#"{"jsonrpc":"2.0","id":"a","error":{}}"#);
+        assert_eq!(pending.count(), 1);
+        pending.answered(br#"{"jsonrpc":"2.0","id":"a","result":{}}"#);
+        pending.answered(br#"{"jsonrpc":"2.0","id":"a","result":{}}"#);
+        assert_eq!(pending.count(), 0);
+    }
 }

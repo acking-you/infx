@@ -143,6 +143,35 @@ async def closed_bridge(bridge):
             await bridge.wait()
 
 
+async def unanswered_smoke():
+    """A listener that closes after stdin ends without every reply fails the bridge."""
+    async def listener(read, write):
+        await read.readline()  # the token line
+        while line := await read.readline():
+            request = json.loads(line)
+            if request["id"] == 1:
+                write.write((json.dumps({"jsonrpc": "2.0", "id": 1, "result": {}}) + "\n").encode())
+                await write.drain()
+        write.close()
+    server = await asyncio.start_server(listener, "127.0.0.1", 0)
+    try:
+        address = "127.0.0.1:%d" % server.sockets[0].getsockname()[1]
+        bridge = ["acp", "--connect", address]
+        os.environ["INFX_ACP_TOKEN"] = "fixture"
+        try:
+            stdout = await run_with_input(bridge, message(1, "initialize", {}))
+            assert replies(stdout)[1]["result"] == {}, stdout
+            stdout, stderr = await run_with_input(
+                bridge, message(1, "initialize", {}) + message(2, "session/new", {}), succeeds=False)
+            assert replies(stdout)[1]["result"] == {}, stdout
+            assert b"1 requests unanswered" in stderr, stderr
+        finally:
+            del os.environ["INFX_ACP_TOKEN"]
+    finally:
+        server.close()
+        await server.wait_closed()
+
+
 def descriptor_count(pid):
     """Open file descriptors of `pid`, or None where they cannot be counted."""
     descriptors = pathlib.Path(f"/proc/{pid}/fd")
@@ -245,5 +274,6 @@ with tempfile.TemporaryDirectory() as root:
     asyncio.run(acp_smoke(root))
     asyncio.run(stdio_eof_smoke(root))
     asyncio.run(accept_failure_smoke(root))
+    asyncio.run(unanswered_smoke())
 print("CLI model turn, stdio/listener shared state, token, bridge, end of input, "
       "accept failures, independent detach, and shutdown passed")
