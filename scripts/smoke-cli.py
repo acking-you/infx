@@ -75,10 +75,10 @@ async def connect(address, token_file):
     return read, write
 
 
-async def run_with_input(args, data, succeeds=True):
+async def run_with_input(args, data, succeeds=True, env=None):
     process = await asyncio.create_subprocess_exec(
         binary, *args, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE, limit=1024 * 1024)
+        stderr=asyncio.subprocess.PIPE, limit=1024 * 1024, env=env)
     stdout, stderr = await asyncio.wait_for(process.communicate(data.encode()), timeout=30)
     if succeeds:
         assert process.returncode == 0, stderr
@@ -89,12 +89,17 @@ async def run_with_input(args, data, succeeds=True):
 
 
 async def stdio_eof_smoke(root):
-    # Input ends right after the requests; every reply still arrives.
-    stdout = await run_with_input(["acp", "--workspace", root],
-        message(1, "initialize", {"protocolVersion": 1}) + message(2, "session/new", {}))
-    answered = replies(stdout)
-    assert answered[1]["result"]["protocolVersion"] == 1, answered
-    assert answered[2]["result"]["sessionId"], answered
+    # Input ends right after the requests, even inside the last line, as
+    # printf leaves it; every reply still arrives.
+    for ending in ("", "\n"):
+        stdout = await run_with_input(["acp", "--workspace", root],
+            message(1, "initialize", {"protocolVersion": 1})
+            + "".join(message(n, "nope/x", {}) for n in range(2, 40))
+            + message(40, "session/new", {}).rstrip("\n") + ending)
+        answered = replies(stdout)
+        assert answered[1]["result"]["protocolVersion"] == 1, answered
+        assert all("error" in answered[n] for n in range(2, 40)), answered
+        assert answered[40]["result"]["sessionId"], answered
 
 
 async def bridge_smoke(address, token_file, session):
@@ -157,16 +162,14 @@ async def unanswered_smoke():
     try:
         address = "127.0.0.1:%d" % server.sockets[0].getsockname()[1]
         bridge = ["acp", "--connect", address]
-        os.environ["INFX_ACP_TOKEN"] = "fixture"
-        try:
-            stdout = await run_with_input(bridge, message(1, "initialize", {}))
-            assert replies(stdout)[1]["result"] == {}, stdout
-            stdout, stderr = await run_with_input(
-                bridge, message(1, "initialize", {}) + message(2, "session/new", {}), succeeds=False)
-            assert replies(stdout)[1]["result"] == {}, stdout
-            assert b"1 requests unanswered" in stderr, stderr
-        finally:
-            del os.environ["INFX_ACP_TOKEN"]
+        env = {**os.environ, "INFX_ACP_TOKEN": "fixture"}
+        stdout = await run_with_input(bridge, message(1, "initialize", {}), env=env)
+        assert replies(stdout)[1]["result"] == {}, stdout
+        stdout, stderr = await run_with_input(
+            bridge, message(1, "initialize", {}) + message(2, "session/new", {}),
+            succeeds=False, env=env)
+        assert replies(stdout)[1]["result"] == {}, stdout
+        assert b"1 request unanswered" in stderr, stderr
     finally:
         server.close()
         await server.wait_closed()

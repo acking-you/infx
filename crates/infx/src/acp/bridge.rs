@@ -1,11 +1,12 @@
 //! The stdio side of `infx acp --connect`: one ACP client on stdin/stdout,
 //! forwarded to a running listener.
 use super::auth;
-use crate::{Error, Result};
+use crate::{Error, Result, runtime::MAX_FRAME};
+use serde::Deserialize;
 use serde_json::Value;
 use std::{collections::HashMap, net::SocketAddr, sync::Mutex};
 use tokio::{
-    io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader, Stdout},
+    io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, Stdout},
     net::{
         TcpStream,
         tcp::{OwnedReadHalf, OwnedWriteHalf},
@@ -64,6 +65,9 @@ pub async fn bridge_stdio(address: SocketAddr, token: &str) -> Result<()> {
             result?;
             match pending.count() {
                 0 => Ok(()),
+                1 => Err(Error::Invalid(
+                    "the listener closed the connection with 1 request unanswered".into(),
+                )),
                 left => Err(Error::Invalid(format!(
                     "the listener closed the connection with {left} requests unanswered"
                 ))),
@@ -107,14 +111,24 @@ async fn forward(
     write: &mut OwnedWriteHalf,
     pending: &Pending,
 ) -> Result<()> {
+    // A frame and its newline; the listener closes on a longer one.
+    const LIMIT: u64 = MAX_FRAME as u64 + 1;
     let copied = async {
         let mut line = Vec::new();
-        while stdin.read_until(b'\n', &mut line).await? > 0 {
+        while (&mut *stdin)
+            .take(LIMIT)
+            .read_until(b'\n', &mut line)
+            .await?
+            > 0
+        {
+            if line.len() as u64 == LIMIT && line.last() != Some(&b'\n') {
+                return Err(Error::Invalid("ACP frame exceeds 8 MiB".into()));
+            }
             pending.sent(&line);
             write.write_all(&line).await?;
             line.clear();
         }
-        Ok::<_, Error>(())
+        Ok(())
     }
     .await;
     let closed = write.shutdown().await;
@@ -124,7 +138,7 @@ async fn forward(
 
 /// The IDs of requests sent through the bridge and not yet answered, each
 /// with how many requests use it. Frames that are not JSON are not counted;
-/// the listener answers those with an error or closes.
+/// the listener closes the connection on those.
 #[derive(Default)]
 struct Pending(Mutex<HashMap<String, usize>>);
 
@@ -163,11 +177,21 @@ impl Pending {
     }
 }
 
-/// The ID of a JSON-RPC request (`request` set) or reply frame.
+/// The parts of a frame that tell a request from a reply; `params` and
+/// `result` are skipped without being kept.
+#[derive(Deserialize)]
+struct Head {
+    #[serde(default)]
+    id: Value,
+    #[serde(default)]
+    method: Value,
+}
+
+/// The ID of a JSON-RPC request (`request` set) or reply frame. As for the
+/// listener, only a string method makes a request.
 fn id_of(frame: &[u8], request: bool) -> Option<String> {
-    let message: Value = serde_json::from_slice(frame).ok()?;
-    let id = message.get("id").filter(|id| !id.is_null())?;
-    (message.get("method").is_some() == request).then(|| id.to_string())
+    let head: Head = serde_json::from_slice(frame).ok()?;
+    (!head.id.is_null() && head.method.is_string() == request).then(|| head.id.to_string())
 }
 
 #[cfg(test)]
@@ -185,6 +209,7 @@ mod tests {
         pending.sent(br#"{"jsonrpc":"2.0","method":"session/cancel"}"#);
         pending.sent(br#"{"jsonrpc":"2.0","id":9,"result":{}}"#);
         pending.sent(b"not json");
+        pending.sent(br#"{"jsonrpc":"2.0","id":7,"method":null}"#);
         assert_eq!(pending.count(), 3);
         // The listener's own requests and events are not replies.
         pending.answered(br#"{"jsonrpc":"2.0","id":1,"method":"session/request_permission"}"#);
