@@ -17,10 +17,11 @@ pub(super) async fn read_frame(reader: &mut (impl AsyncBufRead + Unpin)) -> Resu
     loop {
         let available = reader.fill_buf().await?;
         if available.is_empty() {
-            return if data.iter().all(u8::is_ascii_whitespace) {
-                Ok(None)
-            } else if data.len() > MAX_FRAME {
+            // The bound counts every byte, as the bridge's does.
+            return if data.len() > MAX_FRAME {
                 Err(too_long())
+            } else if data.iter().all(u8::is_ascii_whitespace) {
+                Ok(None)
             } else {
                 Ok(Some(serde_json::from_slice(&data)?))
             };
@@ -109,5 +110,10 @@ mod tests {
             over.extend_from_slice(ending);
             assert!(read_frame(&mut over.as_slice()).await.is_err());
         }
+        // Blank input is held to the same bound.
+        let blank = vec![b' '; MAX_FRAME];
+        assert!(read_frame(&mut blank.as_slice()).await.unwrap().is_none());
+        let blank = vec![b' '; MAX_FRAME + 1];
+        assert!(read_frame(&mut blank.as_slice()).await.is_err());
     }
 }
