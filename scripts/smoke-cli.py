@@ -112,6 +112,35 @@ async def bridge_smoke(address, token_file, session):
             message(1, "initialize", {"protocolVersion": 1}), succeeds=False)
         assert not stdout, stdout
         assert b"refused the connection" in stderr, stderr
+    # Nothing to send, or only notifications: the listener closing after
+    # stdin ends is a normal end.
+    bridge = ["acp", "--connect", address, "--token-file", token_file]
+    assert not await run_with_input(bridge, "")
+    assert not await run_with_input(bridge, json.dumps({"jsonrpc": "2.0",
+        "method": "session/cancel", "params": {"sessionId": session}}) + "\n")
+
+
+async def open_bridge(address, token_file):
+    """A bridge whose stdin stays open, after its initialize is answered."""
+    bridge = await asyncio.create_subprocess_exec(
+        binary, "acp", "--connect", address, "--token-file", token_file,
+        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE)
+    await request(bridge.stdin, bridge.stdout, 1, "initialize", {"protocolVersion": 1})
+    return bridge
+
+
+async def closed_bridge(bridge):
+    """The listener stopped while the bridge's stdin was open: an error."""
+    try:
+        stderr = await asyncio.wait_for(bridge.stderr.read(), timeout=15)
+        assert await asyncio.wait_for(bridge.wait(), timeout=15) != 0
+        # Usually a clean close; a platform may reset the connection instead.
+        assert stderr.startswith(b"infx: "), stderr
+    finally:
+        if bridge.returncode is None:
+            bridge.kill()
+            await bridge.wait()
 
 
 def descriptor_count(pid):
@@ -183,7 +212,9 @@ async def acp_smoke(root):
         finally:
             write.close()
             await write.wait_closed()
+        bridge = await open_bridge(address, token_file)
         process.send_signal(signal.CTRL_BREAK_EVENT if os.name == "nt" else signal.SIGINT)
+        await closed_bridge(bridge)
         assert await asyncio.wait_for(process.wait(), timeout=15) == 0
         assert not await process.stderr.read()
         assert not pathlib.Path(token_file).exists(), "the token file outlived the listener"

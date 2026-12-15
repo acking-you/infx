@@ -13,7 +13,7 @@ use tokio::{
 
 /// Which direction finished first.
 enum Ended {
-    Replies(Result<u64>),
+    Replies(Result<()>),
     Requests(Result<()>),
 }
 
@@ -24,8 +24,11 @@ enum Ended {
 /// follow and keeps copying replies to stdout until the listener closes
 /// the connection, so requests already sent are still answered. A wrong
 /// token, a listener already serving its most connections, and a listener
-/// that closes the connection before stdin ends and before replying are
-/// errors.
+/// that closes the connection before stdin ends are errors.
+///
+/// It reads the process's stdin, and a blocked read of stdin cannot be
+/// cancelled, so a program should exit once this returns rather than wait
+/// for its runtime to shut down.
 pub async fn bridge_stdio(address: SocketAddr, token: &str) -> Result<()> {
     if !address.ip().is_loopback() {
         return Err(Error::Invalid("bridge target must be loopback".into()));
@@ -46,22 +49,20 @@ pub async fn bridge_stdio(address: SocketAddr, token: &str) -> Result<()> {
         result = &mut replies => Ended::Replies(result),
     };
     match ended {
-        // The listener closed while requests could still follow, before
-        // sending anything, as when it drops a waiting connection.
-        Ended::Replies(Ok(0)) => Err(silent_close()),
-        Ended::Replies(result) => result.map(drop),
+        // Once stdin ends the listener closes after its last reply. A close
+        // before that means it stopped or dropped this connection.
+        Ended::Replies(Ok(())) => Err(Error::Invalid(
+            "the listener closed the connection before input ended".into(),
+        )),
+        Ended::Replies(Err(error)) => Err(error),
         // A refusal explains a failed write better than the write error.
-        Ended::Requests(result) => replies.await.map(drop).and(result),
+        Ended::Requests(result) => replies.await.and(result),
     }
 }
 
-fn silent_close() -> Error {
-    Error::Invalid("the listener closed the connection without replying".into())
-}
-
 /// Copies the listener's output to stdout, after checking that its first
-/// line is not a refusal of the connection. Returns the bytes copied.
-async fn deliver(read: OwnedReadHalf, stdout: &mut Stdout) -> Result<u64> {
+/// line is not a refusal of the connection.
+async fn deliver(read: OwnedReadHalf, stdout: &mut Stdout) -> Result<()> {
     let mut read = BufReader::new(read);
     let mut first = Vec::new();
     read.read_until(b'\n', &mut first).await?;
@@ -71,9 +72,9 @@ async fn deliver(read: OwnedReadHalf, stdout: &mut Stdout) -> Result<u64> {
         )));
     }
     stdout.write_all(&first).await?;
-    let rest = tokio::io::copy_buf(&mut read, stdout).await?;
+    tokio::io::copy_buf(&mut read, stdout).await?;
     stdout.flush().await?;
-    Ok(first.len() as u64 + rest)
+    Ok(())
 }
 
 /// Copies requests to the listener, then half-closes the connection, also
