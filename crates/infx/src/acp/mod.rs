@@ -1,6 +1,12 @@
 //! ACP attachments to an existing harness. Listener framing is the same
 //! newline-delimited JSON-RPC used by stdio, carried over loopback TCP.
 //! The socket is a trusted local control interface, including tool execution.
+mod bridge;
+mod listener;
+
+pub use bridge::bridge_stdio;
+pub use listener::Listener;
+
 use crate::{
     Error, Harness, Result, RpcError,
     runtime::{MAX_FRAME, MAX_OUTPUT_FRAME},
@@ -9,7 +15,6 @@ use crate::{
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
-    net::SocketAddr,
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
@@ -17,7 +22,6 @@ use std::{
 };
 use tokio::{
     io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader},
-    net::{TcpListener, TcpStream},
     sync::{mpsc, oneshot},
     task::JoinSet,
 };
@@ -217,48 +221,6 @@ impl Harness {
         self.serve_acp(tokio::io::stdin(), tokio::io::stdout())
             .await
     }
-
-    /// Bind a trusted loopback listener. Use port 0 for an OS-selected port.
-    pub async fn listen(&self, address: SocketAddr) -> Result<Listener> {
-        if !address.ip().is_loopback() {
-            return Err(Error::Invalid(
-                "ACP listener must bind a loopback address".into(),
-            ));
-        }
-        let listener = TcpListener::bind(address).await?;
-        let address = listener.local_addr()?;
-        let harness = self.clone();
-        let (stop, mut stopping) = oneshot::channel();
-        let task = tokio::spawn(async move {
-            let mut connections = JoinSet::new();
-            let mut closed = harness.closed();
-            loop {
-                tokio::select! {
-                    _ = &mut stopping => break,
-                    _ = closed.wait_for(|done| *done) => break,
-                    _ = connections.join_next(), if !connections.is_empty() => {},
-                    accepted = listener.accept() => {
-                        let (socket, _) = accepted?;
-                        if connections.len() >= 32 { drop(socket); continue; }
-                        socket.set_nodelay(true)?;
-                        let harness = harness.clone();
-                        connections.spawn(async move {
-                            let (read, write) = socket.into_split();
-                            harness.serve_acp(read, write).await
-                        });
-                    }
-                }
-            }
-            connections.abort_all();
-            while connections.join_next().await.is_some() {}
-            Ok(())
-        });
-        Ok(Listener {
-            address,
-            stop: Some(stop),
-            task: Some(task),
-        })
-    }
 }
 
 fn response(id: Value, result: Result<Value>) -> Value {
@@ -266,48 +228,4 @@ fn response(id: Value, result: Result<Value>) -> Value {
         Ok(result) => json!({"jsonrpc":"2.0","id":id,"result":result}),
         Err(error) => json!({"jsonrpc":"2.0","id":id,"error":error.rpc()}),
     }
-}
-
-pub struct Listener {
-    address: SocketAddr,
-    stop: Option<oneshot::Sender<()>>,
-    task: Option<tokio::task::JoinHandle<Result<()>>>,
-}
-impl Listener {
-    pub fn local_addr(&self) -> SocketAddr {
-        self.address
-    }
-    pub async fn shutdown(mut self) -> Result<()> {
-        if let Some(stop) = self.stop.take() {
-            let _ = stop.send(());
-        }
-        self.task
-            .take()
-            .unwrap()
-            .await
-            .map_err(|error| Error::Invalid(error.to_string()))?
-    }
-}
-impl Drop for Listener {
-    fn drop(&mut self) {
-        if let Some(stop) = self.stop.take() {
-            let _ = stop.send(());
-        }
-    }
-}
-
-/// Connect an ACP stdio client to an already running INFX listener.
-pub async fn bridge_stdio(address: SocketAddr) -> Result<()> {
-    if !address.ip().is_loopback() {
-        return Err(Error::Invalid("bridge target must be loopback".into()));
-    }
-    let socket = TcpStream::connect(address).await?;
-    let (mut read, mut write) = socket.into_split();
-    let mut stdin = tokio::io::stdin();
-    let mut stdout = tokio::io::stdout();
-    tokio::select! {
-        result = tokio::io::copy(&mut stdin, &mut write) => { result?; },
-        result = tokio::io::copy(&mut read, &mut stdout) => { result?; },
-    }
-    Ok(())
 }
