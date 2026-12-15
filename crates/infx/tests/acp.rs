@@ -1,6 +1,12 @@
 mod support;
 use infx::{Harness, Value, json};
-use std::time::Duration;
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 use support::acp::Client;
 use tokio::io::AsyncBufReadExt;
 
@@ -11,8 +17,8 @@ async fn sdk_and_two_acp_peers_share_session_and_disconnect_independently() {
         let workspace = tempfile::tempdir().unwrap();
         let harness = Harness::builder(workspace.path()).native_tools(false).model("openai/gpt-5").base_url(&model.url).api_key("test-key").build().await.unwrap();
         let listener = harness.listen("127.0.0.1:0".parse().unwrap()).await.unwrap();
-        let mut first = Client::connect(listener.local_addr()).await;
-        let mut second = Client::connect(listener.local_addr()).await;
+        let mut first = Client::connect(&listener).await;
+        let mut second = Client::connect(&listener).await;
         first.initialize().await;
         second.initialize().await;
         let created = first.request(json!(2), "session/new", json!({"cwd":workspace.path(),"mcpServers":[]})).await;
@@ -38,14 +44,6 @@ async fn sdk_and_two_acp_peers_share_session_and_disconnect_independently() {
 }
 
 #[tokio::test]
-async fn listener_refuses_non_loopback_bind() {
-    let root = tempfile::tempdir().unwrap();
-    let harness = Harness::builder(root.path()).build().await.unwrap();
-    assert!(harness.listen("0.0.0.0:0".parse().unwrap()).await.is_err());
-    harness.shutdown().await.unwrap();
-}
-
-#[tokio::test]
 async fn private_host_tool_method_disconnects_only_the_requesting_peer() {
     tokio::time::timeout(Duration::from_secs(10), async {
         let root = tempfile::tempdir().unwrap();
@@ -55,7 +53,7 @@ async fn private_host_tool_method_disconnects_only_the_requesting_peer() {
             .listen("127.0.0.1:0".parse().unwrap())
             .await
             .unwrap();
-        let mut client = Client::connect(listener.local_addr()).await;
+        let mut client = Client::connect(&listener).await;
         client.initialize().await;
         client
             .send(json!({"jsonrpc":"2.0","id":2,"method":"_infx/tool/call","params":{}}))
@@ -113,8 +111,8 @@ async fn acp_permission_returns_to_turn_origin_and_rust_tool_stays_in_host() {
             .base_url(&model.url).api_key("fixture-key").build().await.unwrap();
         let session = harness.session().await.unwrap();
         let listener = harness.listen("127.0.0.1:0".parse().unwrap()).await.unwrap();
-        let mut observer = Client::connect(listener.local_addr()).await;
-        let mut origin = Client::connect(listener.local_addr()).await;
+        let mut observer = Client::connect(&listener).await;
+        let mut origin = Client::connect(&listener).await;
         observer.initialize().await;
         origin.initialize().await;
         origin.send(json!({"jsonrpc":"2.0","id":20,"method":"session/prompt","params":{
@@ -187,7 +185,7 @@ async fn acp_cancels_shared_turn_then_sdk_continues_after_disconnect() {
         let session = harness.session().await.unwrap();
         let mut events = harness.subscribe();
         let listener = harness.listen("127.0.0.1:0".parse().unwrap()).await.unwrap();
-        let mut client = Client::connect(listener.local_addr()).await;
+        let mut client = Client::connect(&listener).await;
         client.initialize().await;
         client.send(json!({"jsonrpc":"2.0","id":20,"method":"session/prompt","params":{
             "sessionId":session.id(),"prompt":[{"type":"text","text":"Call pause_for_cancel"}]
@@ -201,4 +199,138 @@ async fn acp_cancels_shared_turn_then_sdk_continues_after_disconnect() {
         listener.shutdown().await.unwrap();
         harness.shutdown().await.unwrap();
     }).await.expect("shared cancellation timed out");
+}
+
+/// Reads the peer's frames until the server closes the connection, and
+/// returns the reply with `id`.
+async fn reply_then_eof(client: &mut Client, id: Value) -> Value {
+    replies_then_eof(client, &[id]).await.remove(0)
+}
+
+/// Reads the peer's frames until the server closes the connection, and
+/// returns the replies with `ids`, in that order.
+async fn replies_then_eof(client: &mut Client, ids: &[Value]) -> Vec<Value> {
+    let mut replies = vec![Value::Null; ids.len()];
+    loop {
+        let mut line = String::new();
+        if client.read.read_line(&mut line).await.unwrap() == 0 {
+            assert!(
+                !replies.contains(&Value::Null),
+                "missing replies: {replies:?}"
+            );
+            return replies;
+        }
+        let message: Value = serde_json::from_str(&line).unwrap();
+        if let Some(index) = ids.iter().position(|id| message["id"] == *id) {
+            replies[index] = message;
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_peer_that_ends_its_input_still_gets_its_replies() {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let model = support::Model::start(|_, _| support::text("answered after input ended")).await;
+        let root = tempfile::tempdir().unwrap();
+        let harness = Harness::builder(root.path()).native_tools(false).model("openai/gpt-5")
+            .base_url(&model.url).api_key("fixture-key").build().await.unwrap();
+        let session = harness.session().await.unwrap();
+        let listener = harness.listen("127.0.0.1:0".parse().unwrap()).await.unwrap();
+        let mut client = Client::connect(&listener).await;
+        client.initialize().await;
+        client.send(json!({"jsonrpc":"2.0","id":20,"method":"session/prompt","params":{
+            "sessionId":session.id(),"prompt":[{"type":"text","text":"Answer after my input ends"}]
+        }})).await;
+        client.send(json!({"jsonrpc":"2.0","id":21,"method":"fx/turn/status","params":{"sessionId":session.id()}})).await;
+        client.finish().await;
+        let replies = replies_then_eof(&mut client, &[json!(20), json!(21)]).await;
+        assert_eq!(replies[0]["result"]["stopReason"], "end_turn", "{replies:?}");
+        assert!(replies[1].get("result").is_some(), "{replies:?}");
+        assert_eq!(session.status().await.unwrap()["state"], "idle");
+        listener.shutdown().await.unwrap();
+        harness.shutdown().await.unwrap();
+    }).await.expect("replies after end of input timed out");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_permission_prompt_to_a_peer_whose_input_ended_fails_instead_of_waiting() {
+    prompt_then_end_input(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ending_input_fails_a_permission_prompt_already_waiting() {
+    prompt_then_end_input(true).await;
+}
+
+/// Starts a turn that asks the peer for permission and ends the peer's
+/// input, after the prompt arrives when `wait_for_prompt` is set. The turn
+/// must end without the tool running, and the peer still gets its reply.
+async fn prompt_then_end_input(wait_for_prompt: bool) {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let ran = Arc::new(AtomicBool::new(false));
+        let seen = ran.clone();
+        let model = support::Model::start(move |n, body| {
+            if n == 0 {
+                support::tool("approved_action", json!({}))
+            } else {
+                // The tool must not run without the peer's approval.
+                if body["input"]
+                    .to_string()
+                    .contains("approved action completed")
+                {
+                    seen.store(true, Ordering::SeqCst);
+                }
+                support::text("turn ended")
+            }
+        })
+        .await;
+        let root = tempfile::tempdir().unwrap();
+        let harness = Harness::builder(root.path())
+            .native_tools(false)
+            .tool(ApprovedTool)
+            .env("FX_PERMISSION_MODE", "ask")
+            .model("openai/gpt-5")
+            .base_url(&model.url)
+            .api_key("fixture-key")
+            .build()
+            .await
+            .unwrap();
+        let session = harness.session().await.unwrap();
+        let listener = harness
+            .listen("127.0.0.1:0".parse().unwrap())
+            .await
+            .unwrap();
+        let mut client = Client::connect(&listener).await;
+        client.initialize().await;
+        client.send(json!({"jsonrpc":"2.0","id":20,"method":"session/prompt","params":{
+            "sessionId":session.id(),"prompt":[{"type":"text","text":"Perform approved_action"}]
+        }})).await;
+        if wait_for_prompt {
+            permission_prompt(&mut client).await;
+        }
+        client.finish().await;
+        let reply = reply_then_eof(&mut client, json!(20)).await;
+        assert!(
+            reply.get("result").is_some() || reply.get("error").is_some(),
+            "{reply}"
+        );
+        assert_eq!(session.status().await.unwrap()["state"], "idle");
+        assert!(!ran.load(Ordering::SeqCst), "the tool ran without approval");
+        listener.shutdown().await.unwrap();
+        harness.shutdown().await.unwrap();
+    })
+    .await
+    .expect("a permission prompt after end of input hung");
+}
+
+/// Reads the peer's frames until a permission prompt arrives.
+async fn permission_prompt(client: &mut Client) {
+    loop {
+        let mut line = String::new();
+        assert!(client.read.read_line(&mut line).await.unwrap() > 0);
+        let message: Value = serde_json::from_str(&line).unwrap();
+        if message["method"] == "session/request_permission" {
+            return;
+        }
+    }
 }

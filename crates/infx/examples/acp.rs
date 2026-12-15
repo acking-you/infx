@@ -13,8 +13,16 @@ async fn main() -> Result<()> {
     let result = async {
         let session = harness.session().await?;
         let listener = harness.listen(address).await?;
+        // Listener clients send this token first. Hand it over privately.
+        let port = listener.local_addr().port();
+        let token_file = harness.state_dir().join(format!("acp-{port}.token"));
+        if let Err(error) = listener.write_token_file(&token_file) {
+            let _ = listener.shutdown().await;
+            return Err(error);
+        }
         // stdout is reserved for ACP. Log SDK observations to stderr.
         eprintln!("ACP listening on {}", listener.local_addr());
+        eprintln!("ACP token file: {}", token_file.display());
         eprintln!("SDK session: {}", session.id());
         let stdio = harness.serve_stdio();
         tokio::pin!(stdio);
@@ -31,8 +39,9 @@ async fn main() -> Result<()> {
                 }
             }
         };
+        let removed = listener.remove_token_file(&token_file);
         let detach = listener.shutdown().await;
-        result.and(detach)
+        result.and(detach).and(removed)
     }
     .await;
     let shutdown = harness.shutdown().await;
