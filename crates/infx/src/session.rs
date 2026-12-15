@@ -151,6 +151,12 @@ impl Harness {
         self.request("fx/toolMode/set", json!({"bashFirst":enabled}))
             .await
     }
+    /// Turns code mode on or off for this harness: whether commands the agent
+    /// starts from now on can call its tools with `fxtool`.
+    pub async fn code_mode(&self, enabled: bool) -> Result<Value> {
+        self.request("fx/toolMode/set", json!({"codeMode":enabled}))
+            .await
+    }
 
     /// Import credentials from supported Codex/Grok CLI stores in this profile.
     /// Use explicit environment entries to point at an existing CLI profile.

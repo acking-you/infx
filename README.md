@@ -379,6 +379,16 @@ requiring approval; the default SDK handler declines unresolved permission
 requests. Configure `ClientHandler` to integrate application approvals. Use
 `.native_tools(false)` to expose only application tools.
 
+Code mode is on by default on Linux and macOS: every command the agent runs
+with `exec_command` finds `fxtool` on its `PATH` and can call the agent's
+tools from bash, application tools included, for example
+`fxtool lookup_inventory '{"sku":"demo"}' | jq .count`. The result goes to the
+command's standard output, so a large result can go to a file or a filter
+before the model reads it. Each call passes the same admission policy as a
+direct call. `fxtool list` and `fxtool help <tool>` describe the tools. Use
+`.code_mode(false)`, `Harness::code_mode(false)` or `infx --no-code-mode` to
+turn it off; left unset, the state directory's `code_mode` setting decides.
+
 Tools must validate their own arguments. A JSON schema describes model input
 but does not replace application validation. Cancelling a turn drops outstanding
 host futures. Host callbacks must not detach untracked work or block the Tokio
@@ -419,7 +429,7 @@ CRT is not interchangeable, even when its exported C symbols have the same names
 | Compaction | `Session::compact` |
 | Model, reasoning effort, mode and session options | `Session::set_option/set_mode` |
 | Provider, BYOK, OAuth, usage | Provider methods above |
-| Tool projection | `bash_first`, `Builder::native_tools/tool` |
+| Tool projection | `bash_first`, `code_mode`, `Builder::native_tools/code_mode/tool` |
 | Unified Exec input, output observation, termination | `Session::write_stdin/kill_process` |
 | Native configuration overrides | `Builder::env/instructions` |
 | Remaining native ACP extensions | `Harness::request/notify` |

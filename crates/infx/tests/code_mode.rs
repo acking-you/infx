@@ -1,0 +1,154 @@
+//! Code mode: a command the agent runs calls the agent's tools, application
+//! tools included, through `fxtool`. The bridge runs on Linux and macOS.
+#![cfg(unix)]
+mod support;
+use infx::{
+    Harness, Result, Value, json,
+    tool::{BoxFuture, Tool, ToolCall, ToolOutput, ToolSpec},
+};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
+
+struct Lookup(Arc<AtomicUsize>);
+impl Tool for Lookup {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: "lookup_inventory".into(),
+            description: "Read inventory by SKU".into(),
+            parameters: json!({"type":"object","properties":{"sku":{"type":"string"}},"required":["sku"],"additionalProperties":false}),
+            read_only: true,
+        }
+    }
+    fn execute(&self, call: ToolCall) -> BoxFuture<'_, Result<ToolOutput>> {
+        Box::pin(async move {
+            assert_eq!(call.arguments["sku"], "demo");
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(ToolOutput::text("inventory=7"))
+        })
+    }
+}
+
+/// The text of the shell call's output in a model request, if it has one.
+fn shell_output(body: &Value) -> Option<String> {
+    body["input"]
+        .as_array()?
+        .iter()
+        .find(|item| item["type"] == "function_call_output")
+        .map(|item| item["output"].to_string())
+}
+
+/// A fake model that runs `command` once and then answers with the output it saw.
+async fn model_running(command: &'static str) -> support::Model {
+    support::Model::start(move |_, body| {
+        if body["tools"].to_string().contains("permission_decision") {
+            support::tool(
+                "permission_decision",
+                json!({"risk":"low","decision":"clear","rationale":"explicit test request"}),
+            )
+        } else if let Some(output) = shell_output(body) {
+            support::text(&format!("seen {output}"))
+        } else {
+            support::tool("exec_command", json!({"cmd":command,"login":false}))
+        }
+    })
+    .await
+}
+
+fn turn_requests(model: &support::Model) -> Vec<Value> {
+    model
+        .requests
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(_, body)| !body["tools"].to_string().contains("permission_decision"))
+        .map(|(_, body)| body.clone())
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_command_calls_an_application_tool_through_fxtool() {
+    tokio::time::timeout(Duration::from_secs(60), async {
+        let model =
+            model_running("fxtool lookup_inventory '{\"sku\":\"demo\"}' | tr = :; echo rc=$?")
+                .await;
+        let count = Arc::new(AtomicUsize::new(0));
+        let workspace = tempfile::tempdir().unwrap();
+        let harness = Harness::builder(workspace.path())
+            .tool(Lookup(count.clone()))
+            .model("openai/gpt-5")
+            .base_url(&model.url)
+            .api_key("test-key")
+            .build()
+            .await
+            .unwrap();
+        let answer = harness
+            .session()
+            .await
+            .unwrap()
+            .ask("Count the demo inventory from bash")
+            .await
+            .unwrap();
+        assert!(answer.text.contains("inventory:7"), "{}", answer.text);
+        assert!(answer.text.contains("rc=0"), "{}", answer.text);
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+        let requests = turn_requests(&model);
+        assert_eq!(requests.len(), 2);
+        // The model is told about fxtool.
+        assert!(requests[0].to_string().contains("fxtool"));
+        harness.shutdown().await.unwrap();
+    })
+    .await
+    .expect("code mode turn timed out");
+}
+
+/// Runs a turn whose command looks for fxtool, with code mode turned off at
+/// build time or on the running harness, and checks the command found none.
+async fn expect_no_fxtool(off_at_build: bool) {
+    let model = model_running(
+        "command -v fxtool >/dev/null; echo found=$?; echo socket=${FX_TOOL_SOCKET-unset}",
+    )
+    .await;
+    let workspace = tempfile::tempdir().unwrap();
+    let mut builder = Harness::builder(workspace.path())
+        .model("openai/gpt-5")
+        .base_url(&model.url)
+        .api_key("test-key");
+    if off_at_build {
+        builder = builder.code_mode(false);
+    }
+    let harness = builder.build().await.unwrap();
+    if !off_at_build {
+        let result = harness.code_mode(false).await.unwrap();
+        assert_eq!(result["codeMode"], false, "{result}");
+    }
+    let answer = harness
+        .session()
+        .await
+        .unwrap()
+        .ask("Look for the tool helper")
+        .await
+        .unwrap();
+    assert!(answer.text.contains("found=1"), "{}", answer.text);
+    assert!(answer.text.contains("socket=unset"), "{}", answer.text);
+    assert!(!turn_requests(&model)[0].to_string().contains("fxtool"));
+    harness.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn with_code_mode_off_a_command_finds_no_fxtool() {
+    tokio::time::timeout(Duration::from_secs(60), expect_no_fxtool(true))
+        .await
+        .expect("code mode off turn timed out");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn turning_code_mode_off_on_a_running_harness_takes_fxtool_away() {
+    tokio::time::timeout(Duration::from_secs(60), expect_no_fxtool(false))
+        .await
+        .expect("code mode toggle turn timed out");
+}

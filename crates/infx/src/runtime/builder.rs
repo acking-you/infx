@@ -25,6 +25,7 @@ pub struct Builder {
     base_url: Option<String>,
     instructions: Option<String>,
     native_tools: bool,
+    code_mode: Option<bool>,
     environment: HashMap<String, String>,
     tools: Vec<Arc<dyn Tool>>,
     handler: Arc<dyn ClientHandler>,
@@ -41,6 +42,7 @@ impl Builder {
             base_url: None,
             instructions: None,
             native_tools: true,
+            code_mode: None,
             environment: HashMap::new(),
             tools: Vec::new(),
             handler: Arc::new(DefaultHandler),
@@ -78,6 +80,14 @@ impl Builder {
     }
     pub fn native_tools(mut self, enabled: bool) -> Self {
         self.native_tools = enabled;
+        self
+    }
+    /// Lets commands the agent runs call its tools, built-in and application
+    /// tools alike, with `fxtool` (on Linux and macOS). Each call passes the
+    /// same permission checks as a direct call. Left unset, the `code_mode`
+    /// setting of the state directory decides, and it is on by default.
+    pub fn code_mode(mut self, enabled: bool) -> Self {
+        self.code_mode = Some(enabled);
         self
     }
     /// Explicit per-instance environment override. Never changes the host environment.
@@ -120,7 +130,7 @@ impl Builder {
         let config = serde_json::to_vec(&json!({
             "home": home, "workspace_root": workspace, "model": self.model,
             "provider": self.provider, "api_key": self.api_key, "responses_base_url": self.base_url,
-            "instructions": self.instructions, "native_tools": self.native_tools, "tools": specs,
+            "instructions": self.instructions, "native_tools": self.native_tools, "code_mode": self.code_mode, "tools": specs,
             "environment": self.environment.into_iter().map(|(key,value)| json!({"key":key,"value":value})).collect::<Vec<_>>()
         }))?;
         let native = Arc::new(infx_sys::Runtime::new(&config)?);

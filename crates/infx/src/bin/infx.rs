@@ -1,7 +1,7 @@
 use infx::{Error, Harness, Provider, Result, acp};
 use std::{net::SocketAddr, path::PathBuf};
 
-const HELP: &str = "INFX: an embeddable agent harness\n\nUsage:\n  infx acp [OPTIONS]\n  infx run <PROMPT> [OPTIONS]\n  infx acp --connect <ADDRESS> [--token-file <PATH>]\n\nOptions:\n  --workspace <PATH>      Working directory (default: current directory)\n  --state-dir <PATH>      Persistent profile directory (default: temporary)\n  --model <MODEL>         Provider model ID\n  --provider <PROVIDER>   gateway, codex, or grok\n  --base-url <URL>        Responses-compatible provider base URL\n  --api-key-env <NAME>    Read API key from the named environment variable\n  --no-native-tools      Disable built-in tools\n  --stdio                Serve ACP on stdin/stdout (default without --listen)\n  --listen <ADDRESS>     Also serve ACP over loopback TCP\n  --connect <ADDRESS>    Bridge stdio to an existing listener\n  --token-file <PATH>    Listener token: written by --listen (default:\n                         <state-dir>/acp-<PORT>.token), read by --connect\n                         (default: the INFX_ACP_TOKEN variable)\n  --help                 Print this help\n  --version              Print version and native revision\n";
+const HELP: &str = "INFX: an embeddable agent harness\n\nUsage:\n  infx acp [OPTIONS]\n  infx run <PROMPT> [OPTIONS]\n  infx acp --connect <ADDRESS> [--token-file <PATH>]\n\nOptions:\n  --workspace <PATH>      Working directory (default: current directory)\n  --state-dir <PATH>      Persistent profile directory (default: temporary)\n  --model <MODEL>         Provider model ID\n  --provider <PROVIDER>   gateway, codex, or grok\n  --base-url <URL>        Responses-compatible provider base URL\n  --api-key-env <NAME>    Read API key from the named environment variable\n  --no-native-tools      Disable built-in tools\n  --no-code-mode         Commands get no fxtool to call the agent's tools\n  --stdio                Serve ACP on stdin/stdout (default without --listen)\n  --listen <ADDRESS>     Also serve ACP over loopback TCP\n  --connect <ADDRESS>    Bridge stdio to an existing listener\n  --token-file <PATH>    Listener token: written by --listen (default:\n                         <state-dir>/acp-<PORT>.token), read by --connect\n                         (default: the INFX_ACP_TOKEN variable)\n  --help                 Print this help\n  --version              Print version and native revision\n";
 
 #[tokio::main]
 async fn main() {
@@ -54,6 +54,7 @@ async fn run() -> Result<()> {
     let mut url = None;
     let mut api_key = None;
     let mut native_tools = true;
+    let mut code_mode = None;
     let mut stdio = false;
     let mut listen: Option<SocketAddr> = None;
     let mut connect: Option<SocketAddr> = None;
@@ -69,6 +70,10 @@ async fn run() -> Result<()> {
         }
         if flag == "--no-native-tools" {
             native_tools = false;
+            continue;
+        }
+        if flag == "--no-code-mode" {
+            code_mode = Some(false);
             continue;
         }
         let value = args
@@ -143,6 +148,9 @@ async fn run() -> Result<()> {
         .native_tools(native_tools);
     if let Some(path) = state {
         builder = builder.state_dir(path);
+    }
+    if let Some(enabled) = code_mode {
+        builder = builder.code_mode(enabled);
     }
     if let Some(model) = model {
         builder = builder.model(model);
