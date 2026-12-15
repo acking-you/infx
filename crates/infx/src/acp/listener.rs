@@ -16,9 +16,10 @@ use tokio::{
 /// Authenticated attachments served at once; later ones are told so and
 /// closed.
 const MAX_CONNECTIONS: usize = 32;
-/// Connections that may wait for their token at once. A new connection
-/// past this closes the oldest waiting one, so idle connections cannot
-/// keep a client that sends its token at once from getting in.
+/// Connections that may wait for their token or be refused at once. A new
+/// connection past this closes the oldest of them, so idle connections
+/// cannot keep a client that sends its token at once from getting in, and
+/// refused ones cannot use up file descriptors.
 const MAX_HANDSHAKES: usize = 64;
 /// Pause after a failed accept. Running out of file descriptors fails every
 /// accept until one is freed, so retrying at once would spin.
@@ -136,19 +137,11 @@ impl Acceptor {
         Ok(())
     }
 
-    /// Waits for a new connection's token, closing the oldest waiting
-    /// connection when too many wait.
+    /// Waits for a new connection's token.
     fn greet(&mut self, socket: TcpStream) {
-        self.waiting.retain(|handle| !handle.is_finished());
-        if self.waiting.len() >= MAX_HANDSHAKES {
-            if let Some(oldest) = self.waiting.pop_front() {
-                oldest.abort();
-            }
-        }
         // Nagle only adds latency; a socket that refuses the option works.
         let _ = socket.set_nodelay(true);
-        let handle = self.handshakes.spawn(handshake(socket, self.token.clone()));
-        self.waiting.push_back(handle);
+        self.hold(handshake(socket, self.token.clone()));
     }
 
     fn attach(&mut self, (read, write): Authenticated) {
@@ -156,7 +149,7 @@ impl Acceptor {
         // were not yet collected.
         while self.connections.try_join_next().is_some() {}
         if self.connections.len() >= MAX_CONNECTIONS {
-            self.handshakes.spawn(async move {
+            self.hold(async move {
                 refuse((read, write), auth::BUSY).await;
                 None
             });
@@ -165,6 +158,20 @@ impl Acceptor {
         let harness = self.harness.clone();
         self.connections
             .spawn(async move { harness.serve_acp(read, write).await });
+    }
+
+    /// Runs a connection that is not served yet, waiting for its token or
+    /// being refused, closing the oldest such connection when too many are
+    /// held, so they cannot use up file descriptors.
+    fn hold(&mut self, task: impl Future<Output = Option<Authenticated>> + Send + 'static) {
+        self.waiting.retain(|handle| !handle.is_finished());
+        if self.waiting.len() >= MAX_HANDSHAKES {
+            if let Some(oldest) = self.waiting.pop_front() {
+                oldest.abort();
+            }
+        }
+        let handle = self.handshakes.spawn(task);
+        self.waiting.push_back(handle);
     }
 }
 

@@ -269,9 +269,10 @@ A wrong first line, or one longer than 1 KiB, gets one JSON-RPC error with a
 `null` ID before the connection closes; so does a client that authenticates
 while 32 connections are already served. `infx acp --connect` then exits with
 an error. A connection that does not finish its first line in time is closed
-without a reply. At most 64 connections wait for their token; a new one closes
-the oldest, so idle connections cannot lock out a client that holds the token,
-though a local process that floods the port can. A failed accept, such as
+without a reply. At most 64 connections wait for their token or are being
+refused at once; a new one closes the oldest, so idle connections cannot lock
+out a client that holds the token, though a local process that floods the port
+can. A failed accept, such as
 running out of file descriptors, does not stop the listener.
 
 Each attachment initializes independently and owns its request IDs. Replies

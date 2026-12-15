@@ -234,6 +234,38 @@ async def accept_failure_smoke(root):
             await process.wait()
 
 
+async def busy_refusal_smoke(root):
+    """Clients refused while the listener is full must not pile up sockets."""
+    if os.name == "nt":
+        return
+    process = await asyncio.create_subprocess_exec(
+        binary, "acp", "--listen", "127.0.0.1:0", "--workspace", root,
+        stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.PIPE)
+    clients = []
+    try:
+        address, token_file = await startup(process)
+        clients += [await connect(address, token_file) for _ in range(32)]
+        await asyncio.sleep(0.5)
+        served = descriptor_count(process.pid)
+        # Refused clients that keep their sockets open hold the listener's
+        # side while it drains them; at most 64 may be held at once.
+        clients += [await connect(address, token_file) for _ in range(100)]
+        await asyncio.sleep(0.5)
+        held = descriptor_count(process.pid)
+        if served is not None and held is not None:
+            assert held - served <= 64, f"busy refusals held {held - served} sockets"
+        for _, write in clients:
+            write.close()
+        process.send_signal(signal.SIGINT)
+        assert await asyncio.wait_for(process.wait(), timeout=15) == 0
+        assert not await process.stderr.read()
+    finally:
+        if process.returncode is None:
+            process.kill()
+            await process.wait()
+
+
 async def acp_smoke(root):
     options = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {}
     process = await asyncio.create_subprocess_exec(
@@ -288,6 +320,7 @@ with tempfile.TemporaryDirectory() as root:
     asyncio.run(acp_smoke(root))
     asyncio.run(stdio_eof_smoke(root))
     asyncio.run(accept_failure_smoke(root))
+    asyncio.run(busy_refusal_smoke(root))
     asyncio.run(unanswered_smoke())
 print("CLI model turn, stdio/listener shared state, token, bridge, end of input, "
-      "accept failures, independent detach, and shutdown passed")
+      "accept failures, busy refusals, independent detach, and shutdown passed")
