@@ -255,38 +255,33 @@ every ACP client supports TCP natively.
 
 Each listener draws a new random token. `--listen` writes it to `--token-file`,
 by default `acp-<PORT>.token` in the state directory. On Unix only the current
-user can read it. On Windows the file takes its folder's permissions, so keep
-the state directory, or the `--token-file` folder, private to your account. On
-shutdown the listener removes the file unless another listener has since
-written its own token there. `infx acp --connect` reads the token from
-`--token-file` or the `INFX_ACP_TOKEN` variable. A client that connects directly
-sends this line first, within 3 seconds:
+user can read it; on Windows it takes its folder's permissions, so keep that
+folder private. When the listener stops on Ctrl-C, it removes the file unless
+another listener has since written its own token there. `infx acp --connect`
+reads the token from `--token-file` or `INFX_ACP_TOKEN`. A client that connects
+directly sends this line first, within 3 seconds:
 
 ```json
 {"jsonrpc":"2.0","method":"infx/authenticate","params":{"token":"<token>"}}
 ```
 
-A connection whose first line is not the right token, or is longer than 1 KiB,
-receives one JSON-RPC error with a `null` ID and is closed; so does a client
-that authenticates while the listener already serves 32 connections. In either
-case `infx acp --connect` exits with an error. A connection that does not finish
-its first line in time is closed without a reply. At most 64 connections wait for their token
-at once; a new one closes the oldest waiting one, so idle connections cannot
-lock out clients that hold the token. A local process that floods the port with
-new connections can still crowd them out.
-A failed accept, such as running out of file descriptors, does not stop the
-listener; it retries and keeps its other connections.
+A wrong first line, or one longer than 1 KiB, gets one JSON-RPC error with a
+`null` ID before the connection closes; so does a client that authenticates
+while 32 connections are already served. `infx acp --connect` then exits with
+an error. A connection that does not finish its first line in time is closed
+without a reply. At most 64 connections wait for their token; a new one closes
+the oldest, so idle connections cannot lock out a client that holds the token,
+though a local process that floods the port can. A failed accept, such as
+running out of file descriptors, does not stop the listener.
 
 Each attachment initializes independently and owns its request IDs. Replies
 return to their caller; public events are broadcast. Permission requests go to
 the client that started the turn, or the SDK's configured `ClientHandler`.
-When a client ends its input, as `echo ... | infx acp` does at end of file,
-INFX still answers the requests it already sent, then closes; requests that wait
-on that client's reply, such as permission prompts, fail. A broken connection
-cancels that client's outstanding prompts. A TCP client that exits closes its
-side cleanly, which reads as the end of its input, so a turn it started keeps
-running until it finishes or a reply to the gone client fails to send. Either
-way the engine, provider configuration, and saved session remain.
+When a client ends its input, as `echo ... | infx acp` does, INFX answers the
+requests it already sent, then closes; permission prompts to that client fail.
+A TCP client that exits ends its input the same way, so its turn runs until it
+finishes or a reply fails to send. A broken connection cancels that client's
+prompts. Either way the engine, provider setup, and saved session remain.
 
 One harness has **one loaded session and one active root turn**. Creating or
 loading a session changes that shared selection for every attachment. Use

@@ -38,9 +38,9 @@ impl Harness {
     /// as `{"jsonrpc":"2.0","method":"infx/authenticate","params":{"token":"..."}}`
     /// on one line, within 3 seconds; a connection that does not finish
     /// that line in time is closed. A connection whose first line is not
-    /// the right token, or is longer than 1 KiB, gets one JSON-RPC error with a `null` ID
-    /// before it is closed, and so does an authenticated connection past
-    /// the 32 served at once. Other local users can reach a
+    /// the right token, or is longer than 1 KiB, gets one JSON-RPC error
+    /// with a `null` ID before it is closed, and so does an authenticated
+    /// connection past the 32 served at once. Other local users can reach a
     /// loopback port, so the token is what keeps them from controlling the
     /// harness. [`bridge_stdio`](super::bridge_stdio) sends it.
     ///
@@ -228,7 +228,9 @@ impl Listener {
         auth::write_token_file(path.as_ref(), &self.token)
     }
     /// Removes the token file at `path` if it still holds this listener's
-    /// token, so a file another listener has since written stays.
+    /// token, so a file another listener has since written stays. Two
+    /// listeners that share one path can still race: a token written
+    /// between the check and the removal is removed too.
     pub fn remove_token_file(&self, path: impl AsRef<Path>) -> Result<()> {
         let path = path.as_ref();
         match auth::read_token_file(path) {

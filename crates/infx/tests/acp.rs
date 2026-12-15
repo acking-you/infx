@@ -204,15 +204,25 @@ async fn acp_cancels_shared_turn_then_sdk_continues_after_disconnect() {
 /// Reads the peer's frames until the server closes the connection, and
 /// returns the reply with `id`.
 async fn reply_then_eof(client: &mut Client, id: Value) -> Value {
-    let mut reply = None;
+    replies_then_eof(client, &[id]).await.remove(0)
+}
+
+/// Reads the peer's frames until the server closes the connection, and
+/// returns the replies with `ids`, in that order.
+async fn replies_then_eof(client: &mut Client, ids: &[Value]) -> Vec<Value> {
+    let mut replies = vec![Value::Null; ids.len()];
     loop {
         let mut line = String::new();
         if client.read.read_line(&mut line).await.unwrap() == 0 {
-            return reply.expect("connection closed without the reply");
+            assert!(
+                !replies.contains(&Value::Null),
+                "missing replies: {replies:?}"
+            );
+            return replies;
         }
         let message: Value = serde_json::from_str(&line).unwrap();
-        if message["id"] == id {
-            reply = Some(message);
+        if let Some(index) = ids.iter().position(|id| message["id"] == *id) {
+            replies[index] = message;
         }
     }
 }
@@ -233,8 +243,9 @@ async fn a_peer_that_ends_its_input_still_gets_its_replies() {
         }})).await;
         client.send(json!({"jsonrpc":"2.0","id":21,"method":"fx/turn/status","params":{"sessionId":session.id()}})).await;
         client.finish().await;
-        let reply = reply_then_eof(&mut client, json!(20)).await;
-        assert_eq!(reply["result"]["stopReason"], "end_turn", "{reply}");
+        let replies = replies_then_eof(&mut client, &[json!(20), json!(21)]).await;
+        assert_eq!(replies[0]["result"]["stopReason"], "end_turn", "{replies:?}");
+        assert!(replies[1].get("result").is_some(), "{replies:?}");
         assert_eq!(session.status().await.unwrap()["state"], "idle");
         listener.shutdown().await.unwrap();
         harness.shutdown().await.unwrap();
