@@ -272,8 +272,8 @@ an error. A connection that does not finish its first line in time is closed
 without a reply. At most 64 connections wait for their token or are being
 refused at once; a new one closes the oldest, so idle connections cannot lock
 out a client that holds the token, though a local process that floods the port
-can. A failed accept, such as
-running out of file descriptors, does not stop the listener.
+can. A failed accept, such as running out of file descriptors, does not stop
+the listener.
 
 Each attachment initializes independently and owns its request IDs. Replies
 return to their caller; public events are broadcast. Permission requests go to

@@ -41,7 +41,9 @@ impl Harness {
     /// that line in time is closed. A connection whose first line is not
     /// the right token, or is longer than 1 KiB, gets one JSON-RPC error
     /// with a `null` ID before it is closed, and so does an authenticated
-    /// connection past the 32 served at once. Other local users can reach a
+    /// connection past the 32 served at once. At most 64 connections wait
+    /// for their token or are being refused at once; a new one closes the
+    /// oldest. Other local users can reach a
     /// loopback port, so the token is what keeps them from controlling the
     /// harness. [`bridge_stdio`](super::bridge_stdio) sends it.
     ///
@@ -85,13 +87,16 @@ enum Step {
 }
 
 /// The accept loop's state: the harness to attach to, the token, the
-/// served attachments, and the connections still waiting for a token.
+/// served attachments, and the connections not served yet: waiting for
+/// their token or being refused.
 struct Acceptor {
     harness: Harness,
     token: Arc<str>,
     connections: JoinSet<Result<()>>,
+    /// Connections not served yet; an authenticated one comes back to be
+    /// served.
     handshakes: JoinSet<Option<Authenticated>>,
-    /// Waiting connections, oldest first.
+    /// The connections in `handshakes`, oldest first.
     waiting: VecDeque<AbortHandle>,
 }
 impl Acceptor {

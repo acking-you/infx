@@ -255,6 +255,8 @@ async def busy_refusal_smoke(root):
         held = descriptor_count(process.pid)
         if served is not None and held is not None:
             assert held - served <= 64, f"busy refusals held {held - served} sockets"
+        refused = await asyncio.wait_for(clients[-1][0].readline(), timeout=15)
+        assert json.loads(refused)["error"]["code"] == -32002, refused
         for _, write in clients:
             write.close()
         process.send_signal(signal.SIGINT)
