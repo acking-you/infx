@@ -26,6 +26,10 @@ impl Client {
             .await
             .unwrap();
     }
+    /// Ends this client's input; the connection stays open for replies.
+    pub async fn finish(&mut self) {
+        self.write.shutdown().await.unwrap();
+    }
     pub async fn reply(&mut self, id: Value) -> Value {
         loop {
             let mut line = String::new();

@@ -5,10 +5,18 @@ const HELP: &str = "INFX: an embeddable agent harness\n\nUsage:\n  infx acp [OPT
 
 #[tokio::main]
 async fn main() {
-    if let Err(error) = run().await {
-        eprintln!("infx: {error}");
-        std::process::exit(1);
-    }
+    let code = match run().await {
+        Ok(()) => 0,
+        Err(error) => {
+            eprintln!("infx: {error}");
+            1
+        }
+    };
+    // Exit here: a blocked stdin read would otherwise keep the runtime, and
+    // the process, alive after the work is done.
+    use std::io::Write;
+    let _ = std::io::stdout().flush();
+    std::process::exit(code);
 }
 
 async fn run() -> Result<()> {

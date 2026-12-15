@@ -2,9 +2,22 @@
 //! forwarded to a running listener.
 use crate::{Error, Result};
 use std::net::SocketAddr;
-use tokio::net::TcpStream;
+use tokio::{
+    io::{AsyncWriteExt, Stdin},
+    net::{TcpStream, tcp::OwnedWriteHalf},
+};
+
+/// Which direction finished first.
+enum Ended {
+    Replies(Result<()>),
+    Requests(Result<()>),
+}
 
 /// Connect an ACP stdio client to an already running INFX listener.
+///
+/// When stdin ends, the bridge tells the listener that no more requests
+/// follow and keeps copying replies to stdout until the listener closes
+/// the connection, so requests already sent are still answered.
 pub async fn bridge_stdio(address: SocketAddr) -> Result<()> {
     if !address.ip().is_loopback() {
         return Err(Error::Invalid("bridge target must be loopback".into()));
@@ -13,9 +26,27 @@ pub async fn bridge_stdio(address: SocketAddr) -> Result<()> {
     let (mut read, mut write) = socket.into_split();
     let mut stdin = tokio::io::stdin();
     let mut stdout = tokio::io::stdout();
-    tokio::select! {
-        result = tokio::io::copy(&mut stdin, &mut write) => { result?; },
-        result = tokio::io::copy(&mut read, &mut stdout) => { result?; },
+    let replies = async {
+        tokio::io::copy(&mut read, &mut stdout).await?;
+        stdout.flush().await.map_err(Error::from)
+    };
+    tokio::pin!(replies);
+    let ended = tokio::select! {
+        result = &mut replies => Ended::Replies(result),
+        result = forward(&mut stdin, &mut write) => Ended::Requests(result),
+    };
+    match ended {
+        Ended::Replies(result) => result,
+        Ended::Requests(result) => {
+            result?;
+            replies.await
+        }
     }
+}
+
+/// Copies requests to the listener, then half-closes the connection.
+async fn forward(stdin: &mut Stdin, write: &mut OwnedWriteHalf) -> Result<()> {
+    tokio::io::copy(stdin, write).await?;
+    write.shutdown().await?;
     Ok(())
 }

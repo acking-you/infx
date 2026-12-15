@@ -2,218 +2,77 @@
 //! newline-delimited JSON-RPC used by stdio, carried over loopback TCP.
 //! The socket is a trusted local control interface, including tool execution.
 mod bridge;
+mod frames;
 mod listener;
+mod peer;
 
 pub use bridge::bridge_stdio;
 pub use listener::Listener;
 
-use crate::{
-    Error, Harness, Result, RpcError,
-    runtime::{MAX_FRAME, MAX_OUTPUT_FRAME},
-    tool::{BoxFuture, ClientHandler},
-};
+use crate::{Error, Harness, Result};
+use frames::{read_frame, write_frames};
+use peer::Peer;
 use serde_json::{Value, json};
-use std::{
-    collections::HashMap,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
-};
+use std::sync::Arc;
 use tokio::{
-    io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader},
-    sync::{mpsc, oneshot},
+    io::{AsyncRead, AsyncWrite, BufReader},
+    sync::{mpsc, oneshot, watch},
     task::JoinSet,
 };
 
-struct Peer {
-    output: mpsc::Sender<Value>,
-    replies: Mutex<HashMap<u64, oneshot::Sender<Result<Value>>>>,
-    next_id: AtomicU64,
-}
-impl ClientHandler for Peer {
-    fn request(&self, method: String, params: Value) -> BoxFuture<'_, Result<Value>> {
-        Box::pin(async move {
-            let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-            let (tx, rx) = oneshot::channel();
-            {
-                let mut replies = self.replies.lock().unwrap();
-                if replies.len() >= 32 {
-                    return Err(Error::Busy);
-                }
-                replies.insert(id, tx);
-            }
-            let _guard = ReplyGuard { peer: self, id };
-            self.output
-                .send(json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))
-                .await
-                .map_err(|_| Error::Closed)?;
-            rx.await.map_err(|_| Error::Closed)?
-        })
-    }
-}
-struct ReplyGuard<'a> {
-    peer: &'a Peer,
-    id: u64,
-}
-impl Drop for ReplyGuard<'_> {
-    fn drop(&mut self) {
-        self.peer.replies.lock().unwrap().remove(&self.id);
-    }
-}
+/// Frames queued for one attachment's writer.
+const OUTPUT_QUEUE: usize = 128;
+/// Requests from one attachment that run at once.
+const MAX_REQUESTS: usize = 64;
 
-/// Reads a bounded frame without allocating an unbounded `read_line` buffer.
-async fn frame(reader: &mut (impl AsyncBufRead + Unpin)) -> Result<Option<Value>> {
-    let mut data = Vec::new();
-    loop {
-        let available = reader.fill_buf().await?;
-        if available.is_empty() {
-            return if data.is_empty() {
-                Ok(None)
-            } else {
-                Err(Error::Invalid("truncated ACP frame".into()))
-            };
-        }
-        let end = available.iter().position(|byte| *byte == b'\n');
-        let count = end.map_or(available.len(), |index| index + 1);
-        if data.len() + count > MAX_FRAME + 1 {
-            return Err(Error::Invalid("ACP frame exceeds 8 MiB".into()));
-        }
-        data.extend_from_slice(&available[..count]);
-        reader.consume(count);
-        if end.is_some() {
-            if data.iter().all(u8::is_ascii_whitespace) {
-                data.clear();
-                continue;
-            }
-            return Ok(Some(serde_json::from_slice(&data)?));
-        }
-    }
+/// What ended an attachment's first phase.
+enum Ended {
+    /// The peer's input ended, cleanly or not.
+    Input(Result<()>),
+    /// The writer failed or the harness closed.
+    Output(Result<()>),
 }
 
 impl Harness {
-    /// Attach a byte stream. Disconnecting cancels that peer's pending prompts,
-    /// while saved sessions, provider state, and other attachments remain live.
-    pub async fn serve_acp<R, W>(&self, read: R, mut write: W) -> Result<()>
+    /// Attach a byte stream.
+    ///
+    /// When the peer ends its input, INFX still answers the requests it
+    /// already sent and writes their replies before returning; requests that
+    /// wait for the peer's own reply, such as permission prompts, fail. A
+    /// failed read or write disconnects the peer and cancels its pending
+    /// prompts, while saved sessions, provider state, and other attachments
+    /// remain live.
+    pub async fn serve_acp<R, W>(&self, read: R, write: W) -> Result<()>
     where
         R: AsyncRead + Unpin + Send,
         W: AsyncWrite + Unpin + Send,
     {
-        let (output, mut outgoing) = mpsc::channel::<Value>(128);
-        let peer = Arc::new(Peer {
-            output,
-            replies: Mutex::new(HashMap::new()),
-            next_id: AtomicU64::new(1),
-        });
-        let mut events = self.subscribe();
-        let mut reader = BufReader::new(read);
+        let (output, outgoing) = mpsc::channel::<Value>(OUTPUT_QUEUE);
+        let peer = Arc::new(Peer::new(output));
+        let (finish, finishing) = watch::channel(false);
+        let writer = write_frames(write, outgoing, self.subscribe(), finishing);
+        tokio::pin!(writer);
         let mut tasks = JoinSet::new();
         let mut closed = self.closed();
-        let read_loop = async {
-            let mut initialized = false;
-            while let Some(mut message) = frame(&mut reader).await? {
-                while tasks.try_join_next().is_some() {}
-                if message["jsonrpc"] != "2.0" {
-                    return Err(Error::Invalid("expected JSON-RPC 2.0".into()));
-                }
-                let id = message.get("id").cloned();
-                if let Some(method) = message["method"].as_str().map(str::to_owned) {
-                    if method.starts_with("_infx/") {
-                        return Err(Error::Invalid("private control method".into()));
-                    }
-                    let params = message["params"].take();
-                    if let Some(id) = id {
-                        if !(id.is_string() || id.is_i64()) {
-                            return Err(Error::Invalid("invalid request ID".into()));
-                        }
-                        if method == "initialize" {
-                            let result = if initialized {
-                                Err(Error::Invalid("already initialized".into()))
-                            } else if params["protocolVersion"] != 1 {
-                                Err(Error::Invalid("protocolVersion must be 1".into()))
-                            } else {
-                                initialized = true;
-                                Ok(self.capabilities())
-                            };
-                            peer.output
-                                .send(response(id, result))
-                                .await
-                                .map_err(|_| Error::Closed)?;
-                            continue;
-                        }
-                        if !initialized {
-                            peer.output
-                                .send(response(id, Err(Error::Invalid("initialize first".into()))))
-                                .await
-                                .map_err(|_| Error::Closed)?;
-                            continue;
-                        }
-                        if tasks.len() >= 64 {
-                            peer.output
-                                .send(response(id, Err(Error::Busy)))
-                                .await
-                                .map_err(|_| Error::Closed)?;
-                            continue;
-                        }
-                        let harness = self.clone();
-                        let peer = peer.clone();
-                        let (queued, frame_queued) = tokio::sync::oneshot::channel();
-                        tasks.spawn(async move {
-                            let result = harness
-                                .request_from(&method, params, Some(peer.clone()), Some(queued))
-                                .await;
-                            let _ = peer.output.send(response(id, result)).await;
-                        });
-                        // Keep the peer's later messages, such as a cancel,
-                        // behind this request's frame, as the peer sent them.
-                        let _ = frame_queued.await;
-                    } else if initialized {
-                        self.notify(&method, params)?;
-                    }
-                } else if let Some(id) = id.and_then(|value| value.as_u64()) {
-                    let tx = peer.replies.lock().unwrap().remove(&id);
-                    if let Some(tx) = tx {
-                        let result = if message.get("error").is_some() {
-                            Err(Error::Rpc(serde_json::from_value::<RpcError>(
-                                message["error"].take(),
-                            )?))
-                        } else {
-                            Ok(message["result"].take())
-                        };
-                        let _ = tx.send(result);
-                    }
-                } else {
-                    return Err(Error::Invalid("invalid ACP message".into()));
+        let ended = tokio::select! {
+            result = self.read_frames(read, &peer, &mut tasks) => Ended::Input(result),
+            result = &mut writer => Ended::Output(result),
+            _ = closed.wait_for(|done| *done) => Ended::Output(Ok(())),
+        };
+        let result = match ended {
+            Ended::Input(Ok(())) => {
+                peer.close();
+                tokio::select! {
+                    result = &mut writer => result,
+                    () = settle(&mut tasks, &finish) => unreachable!("settle never returns"),
+                    _ = closed.wait_for(|done| *done) => Ok(()),
                 }
             }
-            Ok(())
-        };
-        let write_loop = async {
-            loop {
-                let message = tokio::select! {
-                    response = outgoing.recv() => response.ok_or(Error::Closed)?,
-                    event = events.recv() => {
-                        let event = event?;
-                        json!({"jsonrpc":"2.0","method":event.method,"params":event.params})
-                    }
-                };
-                let mut bytes = serde_json::to_vec(&message)?;
-                if bytes.len() > MAX_OUTPUT_FRAME {
-                    return Err(Error::Invalid("ACP output exceeds 64 MiB".into()));
-                }
-                bytes.push(b'\n');
-                write.write_all(&bytes).await?;
-                write.flush().await?;
-            }
-        };
-        let result = tokio::select! {
-            result = read_loop => result,
-            result = write_loop => result,
-            _ = closed.wait_for(|done| *done) => Ok(()),
+            Ended::Input(result) | Ended::Output(result) => result,
         };
         tasks.abort_all();
         while tasks.join_next().await.is_some() {}
-        peer.replies.lock().unwrap().clear();
+        peer.close();
         result
     }
 
@@ -221,6 +80,109 @@ impl Harness {
         self.serve_acp(tokio::io::stdin(), tokio::io::stdout())
             .await
     }
+
+    /// Reads the peer's frames until its input ends. Requests run as tasks
+    /// in `tasks`; replies to the engine's requests go back to their caller.
+    async fn read_frames(
+        &self,
+        read: impl AsyncRead + Unpin + Send,
+        peer: &Arc<Peer>,
+        tasks: &mut JoinSet<()>,
+    ) -> Result<()> {
+        let mut reader = BufReader::new(read);
+        let mut initialized = false;
+        while let Some(mut message) = read_frame(&mut reader).await? {
+            while tasks.try_join_next().is_some() {}
+            if message["jsonrpc"] != "2.0" {
+                return Err(Error::Invalid("expected JSON-RPC 2.0".into()));
+            }
+            let id = message.get("id").cloned();
+            let Some(method) = message["method"].as_str().map(str::to_owned) else {
+                peer.resolve(id, &mut message)?;
+                continue;
+            };
+            if method.starts_with("_infx/") {
+                return Err(Error::Invalid("private control method".into()));
+            }
+            let params = message["params"].take();
+            match id {
+                Some(id) => {
+                    let call = Call { id, method, params };
+                    self.answer(peer, tasks, &mut initialized, call).await?;
+                }
+                None if initialized => self.notify(&method, params)?,
+                None => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// Answers `initialize` and refusals at once; runs anything else as a
+    /// task that replies when it is done.
+    async fn answer(
+        &self,
+        peer: &Arc<Peer>,
+        tasks: &mut JoinSet<()>,
+        initialized: &mut bool,
+        call: Call,
+    ) -> Result<()> {
+        let Call { id, method, params } = call;
+        if !(id.is_string() || id.is_i64()) {
+            return Err(Error::Invalid("invalid request ID".into()));
+        }
+        let immediate = if method == "initialize" {
+            Some(self.accept_initialize(initialized, &params))
+        } else if !*initialized {
+            Some(Err(Error::Invalid("initialize first".into())))
+        } else if tasks.len() >= MAX_REQUESTS {
+            Some(Err(Error::Busy))
+        } else {
+            None
+        };
+        if let Some(result) = immediate {
+            return peer.send(response(id, result)).await;
+        }
+        let harness = self.clone();
+        let handler = peer.clone();
+        let (queued, frame_queued) = oneshot::channel();
+        tasks.spawn(async move {
+            let result = harness
+                .request_from(&method, params, Some(handler.clone()), Some(queued))
+                .await;
+            let _ = handler.send(response(id, result)).await;
+        });
+        // Keep the peer's later messages, such as a cancel, behind this
+        // request's frame, as the peer sent them.
+        let _ = frame_queued.await;
+        Ok(())
+    }
+
+    fn accept_initialize(&self, initialized: &mut bool, params: &Value) -> Result<Value> {
+        if *initialized {
+            Err(Error::Invalid("already initialized".into()))
+        } else if params["protocolVersion"] != 1 {
+            Err(Error::Invalid("protocolVersion must be 1".into()))
+        } else {
+            *initialized = true;
+            Ok(self.capabilities())
+        }
+    }
+}
+
+/// A request from the peer.
+struct Call {
+    id: Value,
+    method: String,
+    params: Value,
+}
+
+/// Waits for the peer's requests to finish, then tells the writer to stop
+/// once their replies are written. Never returns, so the writer decides
+/// when the attachment ends.
+async fn settle(tasks: &mut JoinSet<()>, finish: &watch::Sender<bool>) {
+    while tasks.join_next().await.is_some() {}
+    finish.send_replace(true);
+    std::future::pending::<()>().await
 }
 
 fn response(id: Value, result: Result<Value>) -> Value {
