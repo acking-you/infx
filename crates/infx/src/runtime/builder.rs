@@ -127,12 +127,17 @@ impl Builder {
             .zip(self.tools)
             .map(|(spec, tool)| (spec.name.clone(), tool))
             .collect();
-        let config = serde_json::to_vec(&json!({
+        let mut config = json!({
             "home": home, "workspace_root": workspace, "model": self.model,
             "provider": self.provider, "api_key": self.api_key, "responses_base_url": self.base_url,
-            "instructions": self.instructions, "native_tools": self.native_tools, "code_mode": self.code_mode, "tools": specs,
+            "instructions": self.instructions, "native_tools": self.native_tools, "tools": specs,
             "environment": self.environment.into_iter().map(|(key,value)| json!({"key":key,"value":value})).collect::<Vec<_>>()
-        }))?;
+        });
+        // Sent only when set: a native library without code mode rejects the key.
+        if let Some(enabled) = self.code_mode {
+            config["code_mode"] = json!(enabled);
+        }
+        let config = serde_json::to_vec(&config)?;
         let native = Arc::new(infx_sys::Runtime::new(&config)?);
         let (events, _) = broadcast::channel(512);
         let (closed, _) = watch::channel(false);
