@@ -12,7 +12,16 @@ pub struct Client {
     write: OwnedWriteHalf,
 }
 impl Client {
-    pub async fn connect(address: std::net::SocketAddr) -> Self {
+    /// Connects and authenticates with the listener's token.
+    pub async fn connect(listener: &infx::acp::Listener) -> Self {
+        let mut client = Self::connect_raw(listener.local_addr()).await;
+        client
+            .send(json!({"jsonrpc":"2.0","method":"infx/authenticate","params":{"token":listener.token()}}))
+            .await;
+        client
+    }
+    /// Connects without sending a token.
+    pub async fn connect_raw(address: std::net::SocketAddr) -> Self {
         let socket = TcpStream::connect(address).await.unwrap();
         let (read, write) = socket.into_split();
         Self {

@@ -1,7 +1,7 @@
 use infx::{Error, Harness, Provider, Result, acp};
 use std::{net::SocketAddr, path::PathBuf};
 
-const HELP: &str = "INFX: an embeddable agent harness\n\nUsage:\n  infx acp [OPTIONS]\n  infx run <PROMPT> [OPTIONS]\n  infx acp --connect <ADDRESS>\n\nOptions:\n  --workspace <PATH>      Working directory (default: current directory)\n  --state-dir <PATH>      Persistent profile directory (default: temporary)\n  --model <MODEL>         Provider model ID\n  --provider <PROVIDER>   gateway, codex, or grok\n  --base-url <URL>        Responses-compatible provider base URL\n  --api-key-env <NAME>    Read API key from the named environment variable\n  --no-native-tools      Disable built-in tools\n  --stdio                Serve ACP on stdin/stdout (default without --listen)\n  --listen <ADDRESS>     Also serve ACP over loopback TCP\n  --connect <ADDRESS>    Bridge stdio to an existing listener\n  --help                 Print this help\n  --version              Print version and native revision\n";
+const HELP: &str = "INFX: an embeddable agent harness\n\nUsage:\n  infx acp [OPTIONS]\n  infx run <PROMPT> [OPTIONS]\n  infx acp --connect <ADDRESS> [--token-file <PATH>]\n\nOptions:\n  --workspace <PATH>      Working directory (default: current directory)\n  --state-dir <PATH>      Persistent profile directory (default: temporary)\n  --model <MODEL>         Provider model ID\n  --provider <PROVIDER>   gateway, codex, or grok\n  --base-url <URL>        Responses-compatible provider base URL\n  --api-key-env <NAME>    Read API key from the named environment variable\n  --no-native-tools      Disable built-in tools\n  --stdio                Serve ACP on stdin/stdout (default without --listen)\n  --listen <ADDRESS>     Also serve ACP over loopback TCP\n  --connect <ADDRESS>    Bridge stdio to an existing listener\n  --token-file <PATH>    Listener token: written by --listen (default:\n                         <state-dir>/acp.token), read by --connect\n                         (default: the INFX_ACP_TOKEN variable)\n  --help                 Print this help\n  --version              Print version and native revision\n";
 
 #[tokio::main]
 async fn main() {
@@ -57,6 +57,7 @@ async fn run() -> Result<()> {
     let mut stdio = false;
     let mut listen: Option<SocketAddr> = None;
     let mut connect: Option<SocketAddr> = None;
+    let mut token_file: Option<PathBuf> = None;
     while let Some(flag) = args.next() {
         if flag == "--help" {
             print!("{HELP}");
@@ -104,6 +105,7 @@ async fn run() -> Result<()> {
                         .map_err(|_| Error::Invalid("invalid listener address".into()))?,
                 )
             }
+            "--token-file" => token_file = Some(PathBuf::from(value)),
             "--connect" => {
                 connect = Some(
                     value
@@ -120,7 +122,18 @@ async fn run() -> Result<()> {
                 "--connect requires acp without --listen".into(),
             ));
         }
-        return acp::bridge_stdio(address).await;
+        let token = match token_file {
+            Some(path) => acp::read_token_file(path)?,
+            None => std::env::var("INFX_ACP_TOKEN").map_err(|_| {
+                Error::Invalid("--connect requires --token-file or INFX_ACP_TOKEN".into())
+            })?,
+        };
+        return acp::bridge_stdio(address, token.trim()).await;
+    }
+    if token_file.is_some() && listen.is_none() {
+        return Err(Error::Invalid(
+            "--token-file requires --listen or --connect".into(),
+        ));
     }
     if command == "run" && (stdio || listen.is_some()) {
         return Err(Error::Invalid("transport options require acp".into()));
@@ -146,8 +159,11 @@ async fn run() -> Result<()> {
     } else {
         let listener = if let Some(address) = listen {
             let listener = harness.listen(address).await?;
+            let path = token_file.unwrap_or_else(|| harness.state_dir().join("acp.token"));
+            listener.write_token_file(&path)?;
             eprintln!("ACP listening on {}", listener.local_addr());
-            Some(listener)
+            eprintln!("ACP token file: {}", path.display());
+            Some((listener, path))
         } else {
             None
         };
@@ -164,8 +180,11 @@ async fn run() -> Result<()> {
         } else {
             interrupt().await.map_err(Error::from)
         };
-        if let Some(listener) = listener {
-            listener.shutdown().await?;
+        if let Some((listener, path)) = listener {
+            let detached = listener.shutdown().await;
+            // The token is useless once the listener is gone.
+            let _ = std::fs::remove_file(path);
+            detached?;
         }
         result
     };

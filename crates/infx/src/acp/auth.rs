@@ -1,0 +1,174 @@
+//! The listener's shared secret. A client proves it may control the harness
+//! by sending the token in its first line; anything else closes the
+//! connection before ACP starts.
+//!
+//! The first line is a JSON-RPC notification:
+//! `{"jsonrpc":"2.0","method":"infx/authenticate","params":{"token":"..."}}`.
+use crate::{Error, Result};
+use serde_json::{Value, json};
+use std::{fmt::Write as _, path::Path};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt};
+
+/// The notification that carries the token.
+pub(super) const METHOD: &str = "infx/authenticate";
+/// The longest first line a client may send. Unauthenticated peers do not
+/// get the 8 MiB ACP frame budget.
+const MAX_LINE: usize = 1024;
+/// Random bytes in a token, written as twice as many hex digits.
+const TOKEN_BYTES: usize = 32;
+
+/// A fresh token from the operating system's random source.
+pub(super) fn new_token() -> Result<String> {
+    let mut bytes = [0u8; TOKEN_BYTES];
+    getrandom::fill(&mut bytes).map_err(|error| {
+        Error::Io(std::io::Error::other(format!(
+            "cannot generate a listener token: {error}"
+        )))
+    })?;
+    Ok(bytes.iter().fold(String::new(), |mut hex, byte| {
+        let _ = write!(hex, "{byte:02x}");
+        hex
+    }))
+}
+
+/// The line a client sends first, newline included.
+pub(super) fn handshake(token: &str) -> Vec<u8> {
+    let mut line = json!({"jsonrpc":"2.0","method":METHOD,"params":{"token":token}}).to_string();
+    line.push('\n');
+    line.into_bytes()
+}
+
+/// Whether `line` is the handshake for `token`.
+pub(super) fn accepts(line: &[u8], token: &str) -> bool {
+    let Ok(message) = serde_json::from_slice::<Value>(line) else {
+        return false;
+    };
+    if message["jsonrpc"] != "2.0" || message["method"] != METHOD || message.get("id").is_some() {
+        return false;
+    }
+    message["params"]["token"]
+        .as_str()
+        .is_some_and(|sent| same(sent.as_bytes(), token.as_bytes()))
+}
+
+/// Compares without stopping at the first difference, so timing does not
+/// reveal how much of a guess was right.
+fn same(left: &[u8], right: &[u8]) -> bool {
+    left.len() == right.len()
+        && left
+            .iter()
+            .zip(right)
+            .fold(0u8, |difference, (a, b)| difference | (a ^ b))
+            == 0
+}
+
+/// Reads the first line, up to [`MAX_LINE`] bytes. `None` when the input
+/// ends or the line is longer.
+pub(super) async fn read_line(reader: &mut (impl AsyncBufRead + Unpin)) -> Result<Option<Vec<u8>>> {
+    let mut line = Vec::new();
+    loop {
+        let available = reader.fill_buf().await?;
+        if available.is_empty() {
+            return Ok(None);
+        }
+        let end = available.iter().position(|byte| *byte == b'\n');
+        let count = end.map_or(available.len(), |index| index + 1);
+        if line.len() + count > MAX_LINE {
+            return Ok(None);
+        }
+        line.extend_from_slice(&available[..count]);
+        reader.consume(count);
+        if end.is_some() {
+            return Ok(Some(line));
+        }
+    }
+}
+
+/// Writes `token` to a new file that only the current user can read.
+/// An existing file at `path` is replaced; a symbolic link there is
+/// removed, never followed.
+pub(super) fn write_token_file(path: &Path, token: &str) -> Result<()> {
+    use std::io::Write;
+    match std::fs::remove_file(path) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
+        _ => {}
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)?;
+    file.write_all(token.as_bytes())?;
+    file.write_all(b"\n")?;
+    file.sync_all()?;
+    Ok(())
+}
+
+/// Reads a token written by [`write_token_file`], or by hand.
+pub(super) fn read_token_file(path: &Path) -> Result<String> {
+    let token = std::fs::read_to_string(path)?.trim().to_owned();
+    if token.is_empty() {
+        return Err(Error::Invalid(format!("{} holds no token", path.display())));
+    }
+    Ok(token)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tokens_are_long_hex_and_differ() {
+        let first = new_token().unwrap();
+        assert_eq!(first.len(), TOKEN_BYTES * 2);
+        assert!(first.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        assert_ne!(first, new_token().unwrap());
+    }
+
+    #[test]
+    fn only_the_right_handshake_is_accepted() {
+        let token = new_token().unwrap();
+        assert!(accepts(&handshake(&token), &token));
+        assert!(!accepts(&handshake("wrong"), &token));
+        assert!(!accepts(&handshake(&token[1..]), &token));
+        assert!(!accepts(&handshake(""), &token));
+        assert!(!accepts(b"not json\n", &token));
+        let request = json!({"jsonrpc":"2.0","id":1,"method":METHOD,"params":{"token":token}});
+        assert!(!accepts(request.to_string().as_bytes(), &token));
+        let other = json!({"jsonrpc":"2.0","method":"initialize","params":{"token":token}});
+        assert!(!accepts(other.to_string().as_bytes(), &token));
+        let number = json!({"jsonrpc":"2.0","method":METHOD,"params":{"token":7}});
+        assert!(!accepts(number.to_string().as_bytes(), &token));
+    }
+
+    #[tokio::test]
+    async fn the_first_line_is_bounded() {
+        let mut short: &[u8] = b"line\nrest";
+        assert_eq!(read_line(&mut short).await.unwrap().unwrap(), b"line\n");
+        assert_eq!(short, b"rest");
+        let long = vec![b'x'; MAX_LINE + 1];
+        assert!(read_line(&mut long.as_slice()).await.unwrap().is_none());
+        assert!(read_line(&mut &b""[..]).await.unwrap().is_none());
+        assert!(read_line(&mut &b"no newline"[..]).await.unwrap().is_none());
+    }
+
+    #[test]
+    fn a_token_file_is_private_and_replaced() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("acp.token");
+        std::fs::write(&path, "old").unwrap();
+        write_token_file(&path, "new-token").unwrap();
+        assert_eq!(read_token_file(&path).unwrap(), "new-token");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        std::fs::write(&path, "\n").unwrap();
+        assert!(read_token_file(&path).is_err());
+    }
+}

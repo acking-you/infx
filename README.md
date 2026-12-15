@@ -216,6 +216,8 @@ tool, streams cited answers, and restores conversations after a process restart.
 # async fn example(harness: infx::Harness) -> infx::Result<()> {
 let session = harness.session().await?;
 let listener = harness.listen("127.0.0.1:7788".parse().unwrap()).await?;
+// Clients prove access with the listener's token; hand it over privately.
+listener.write_token_file(harness.state_dir().join("acp.token"))?;
 
 // An ACP client can now control the session created by the SDK.
 let status = session.status().await?;
@@ -230,12 +232,13 @@ harness.shutdown().await
 # ACP over stdin/stdout
 infx acp --stdio --workspace . --state-dir ./agent-state
 
-# A listener, or stdio and a listener attached to the same engine
+# A listener, or stdio and a listener attached to the same engine.
+# The listener writes its token to ./agent-state/acp.token.
 infx acp --listen 127.0.0.1:7788 --workspace . --state-dir ./agent-state
 infx acp --stdio --listen 127.0.0.1:7788 --workspace . --state-dir ./agent-state
 
 # Connect a stdio-only ACP client to the existing listener
-infx acp --connect 127.0.0.1:7788
+infx acp --connect 127.0.0.1:7788 --token-file ./agent-state/acp.token
 ```
 
 These installed-binary commands correspond to `cargo run --bin infx -- ...`
@@ -243,15 +246,34 @@ when developing from source. Diagnostics go to stderr; ACP stdout contains only
 protocol messages.
 
 The listener is INFX's loopback TCP transport for newline-delimited ACP
-JSON-RPC. It is a trusted local control interface and grants access to the
-entire harness. Public binds are rejected. Network framing is an INFX transport
-extension, not a claim that every ACP client supports TCP natively.
+JSON-RPC. It grants access to the entire harness, tool execution included, so
+every connection must first prove it holds the listener's token. Public binds
+are rejected. Network framing is an INFX transport extension, not a claim that
+every ACP client supports TCP natively.
+
+Each listener draws a new random token. `--listen` writes it to `--token-file`,
+by default `acp.token` in the state directory, readable only by the current
+user on Unix (on Windows the file takes its folder's permissions), and removes
+it on shutdown. `infx acp --connect` reads it from `--token-file` or the
+`INFX_ACP_TOKEN` variable. A client that connects directly sends this line
+first, within 10 seconds:
+
+```json
+{"jsonrpc":"2.0","method":"infx/authenticate","params":{"token":"<token>"}}
+```
+
+A connection with a missing or wrong token is closed without a reply. A failed
+accept, such as running out of file descriptors, does not stop the listener; it
+retries and keeps its other connections.
 
 Each attachment initializes independently and owns its request IDs. Replies
 return to their caller; public events are broadcast. Permission requests go to
 the client that started the turn, or the SDK's configured `ClientHandler`.
-Disconnecting cancels that client's outstanding prompts and preserves the
-engine, provider configuration, and saved session.
+When a client ends its input, as `echo ... | infx acp` does at end of file,
+INFX still answers the requests it already sent, then closes; requests that wait
+on that client's reply, such as permission prompts, fail. A broken connection
+cancels that client's outstanding prompts. Either way the engine, provider
+configuration, and saved session remain.
 
 One harness has **one loaded session and one active root turn**. Creating or
 loading a session changes that shared selection for every attachment. Use

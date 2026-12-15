@@ -125,6 +125,12 @@ async def request(write, read, number, method, params):
             return value["result"]
 
 
+async def authenticate(write, token_file):
+    token = Path(token_file).read_text().strip()
+    write.write((json.dumps({"jsonrpc": "2.0", "method": "infx/authenticate", "params": {"token": token}}) + "\n").encode())
+    await write.drain()
+
+
 async def acp(binary, root, environment):
     process = await asyncio.create_subprocess_exec(
         str(binary), cwd=root, env={**environment, "INFX_LISTEN": "127.0.0.1:0"},
@@ -132,14 +138,17 @@ async def acp(binary, root, environment):
         stderr=asyncio.subprocess.PIPE, limit=1024 * 1024, **process_options())
     try:
         address = (await asyncio.wait_for(process.stderr.readline(), 15)).decode().strip()
+        token_file = (await asyncio.wait_for(process.stderr.readline(), 15)).decode().strip()
         session = (await asyncio.wait_for(process.stderr.readline(), 15)).decode().strip()
         assert address.startswith("ACP listening on "), address
+        assert token_file.startswith("ACP token file: "), token_file
         assert session.startswith("SDK session: "), session
         session = session.removeprefix("SDK session: ")
         host, port = address.removeprefix("ACP listening on ").rsplit(":", 1)
         await request(process.stdin, process.stdout, 1, "initialize", {"protocolVersion": 1})
         read, write = await asyncio.wait_for(asyncio.open_connection(host, int(port)), 15)
         try:
+            await authenticate(write, token_file.removeprefix("ACP token file: "))
             await request(write, read, 1, "initialize", {"protocolVersion": 1})
             assert (await request(write, read, 2, "fx/turn/status", {"sessionId": session}))["sessionId"] == session
             assert (await request(process.stdin, process.stdout, 2, "fx/turn/status", {"sessionId": session}))["state"] == "idle"

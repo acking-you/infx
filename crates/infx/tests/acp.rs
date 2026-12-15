@@ -11,8 +11,8 @@ async fn sdk_and_two_acp_peers_share_session_and_disconnect_independently() {
         let workspace = tempfile::tempdir().unwrap();
         let harness = Harness::builder(workspace.path()).native_tools(false).model("openai/gpt-5").base_url(&model.url).api_key("test-key").build().await.unwrap();
         let listener = harness.listen("127.0.0.1:0".parse().unwrap()).await.unwrap();
-        let mut first = Client::connect(listener.local_addr()).await;
-        let mut second = Client::connect(listener.local_addr()).await;
+        let mut first = Client::connect(&listener).await;
+        let mut second = Client::connect(&listener).await;
         first.initialize().await;
         second.initialize().await;
         let created = first.request(json!(2), "session/new", json!({"cwd":workspace.path(),"mcpServers":[]})).await;
@@ -55,7 +55,7 @@ async fn private_host_tool_method_disconnects_only_the_requesting_peer() {
             .listen("127.0.0.1:0".parse().unwrap())
             .await
             .unwrap();
-        let mut client = Client::connect(listener.local_addr()).await;
+        let mut client = Client::connect(&listener).await;
         client.initialize().await;
         client
             .send(json!({"jsonrpc":"2.0","id":2,"method":"_infx/tool/call","params":{}}))
@@ -113,8 +113,8 @@ async fn acp_permission_returns_to_turn_origin_and_rust_tool_stays_in_host() {
             .base_url(&model.url).api_key("fixture-key").build().await.unwrap();
         let session = harness.session().await.unwrap();
         let listener = harness.listen("127.0.0.1:0".parse().unwrap()).await.unwrap();
-        let mut observer = Client::connect(listener.local_addr()).await;
-        let mut origin = Client::connect(listener.local_addr()).await;
+        let mut observer = Client::connect(&listener).await;
+        let mut origin = Client::connect(&listener).await;
         observer.initialize().await;
         origin.initialize().await;
         origin.send(json!({"jsonrpc":"2.0","id":20,"method":"session/prompt","params":{
@@ -187,7 +187,7 @@ async fn acp_cancels_shared_turn_then_sdk_continues_after_disconnect() {
         let session = harness.session().await.unwrap();
         let mut events = harness.subscribe();
         let listener = harness.listen("127.0.0.1:0".parse().unwrap()).await.unwrap();
-        let mut client = Client::connect(listener.local_addr()).await;
+        let mut client = Client::connect(&listener).await;
         client.initialize().await;
         client.send(json!({"jsonrpc":"2.0","id":20,"method":"session/prompt","params":{
             "sessionId":session.id(),"prompt":[{"type":"text","text":"Call pause_for_cancel"}]
@@ -228,7 +228,7 @@ async fn a_peer_that_ends_its_input_still_gets_its_replies() {
             .base_url(&model.url).api_key("fixture-key").build().await.unwrap();
         let session = harness.session().await.unwrap();
         let listener = harness.listen("127.0.0.1:0".parse().unwrap()).await.unwrap();
-        let mut client = Client::connect(listener.local_addr()).await;
+        let mut client = Client::connect(&listener).await;
         client.initialize().await;
         client.send(json!({"jsonrpc":"2.0","id":20,"method":"session/prompt","params":{
             "sessionId":session.id(),"prompt":[{"type":"text","text":"Answer after my input ends"}]
@@ -270,7 +270,7 @@ async fn a_permission_prompt_to_a_peer_whose_input_ended_fails_instead_of_waitin
             .listen("127.0.0.1:0".parse().unwrap())
             .await
             .unwrap();
-        let mut client = Client::connect(listener.local_addr()).await;
+        let mut client = Client::connect(&listener).await;
         client.initialize().await;
         client.send(json!({"jsonrpc":"2.0","id":20,"method":"session/prompt","params":{
             "sessionId":session.id(),"prompt":[{"type":"text","text":"Perform approved_action"}]
@@ -287,4 +287,79 @@ async fn a_permission_prompt_to_a_peer_whose_input_ended_fails_instead_of_waitin
     })
     .await
     .expect("a permission prompt after end of input hung");
+}
+
+/// Reads until the server closes the connection and returns what it sent.
+async fn read_to_eof(client: &mut Client) -> String {
+    let mut sent = String::new();
+    tokio::io::AsyncReadExt::read_to_string(&mut client.read, &mut sent)
+        .await
+        .unwrap();
+    sent
+}
+
+#[tokio::test]
+async fn listener_closes_connections_without_its_token() {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let root = tempfile::tempdir().unwrap();
+        let harness = Harness::builder(root.path()).build().await.unwrap();
+        let listener = harness
+            .listen("127.0.0.1:0".parse().unwrap())
+            .await
+            .unwrap();
+        let initialize =
+            json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}});
+
+        // Plain ACP with no token first.
+        let mut plain = Client::connect_raw(listener.local_addr()).await;
+        plain.send(initialize.clone()).await;
+        assert_eq!(read_to_eof(&mut plain).await, "");
+
+        // A wrong token, even of the right length.
+        let wrong = "0".repeat(listener.token().len());
+        assert_ne!(wrong, listener.token());
+        let mut guess = Client::connect_raw(listener.local_addr()).await;
+        guess
+            .send(json!({"jsonrpc":"2.0","method":"infx/authenticate","params":{"token":wrong}}))
+            .await;
+        guess.send(initialize).await;
+        assert_eq!(read_to_eof(&mut guess).await, "");
+
+        // The right token still works afterwards.
+        let mut client = Client::connect(&listener).await;
+        client.initialize().await;
+        listener.shutdown().await.unwrap();
+        harness.shutdown().await.unwrap();
+    })
+    .await
+    .expect("listener authentication timed out");
+}
+
+#[tokio::test]
+async fn each_listener_has_its_own_token_and_writes_it_privately() {
+    let root = tempfile::tempdir().unwrap();
+    let harness = Harness::builder(root.path()).build().await.unwrap();
+    let first = harness
+        .listen("127.0.0.1:0".parse().unwrap())
+        .await
+        .unwrap();
+    let second = harness
+        .listen("127.0.0.1:0".parse().unwrap())
+        .await
+        .unwrap();
+    assert_ne!(first.token(), second.token());
+    let path = root.path().join("acp.token");
+    first.write_token_file(&path).unwrap();
+    assert_eq!(infx::acp::read_token_file(&path).unwrap(), first.token());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+    first.shutdown().await.unwrap();
+    second.shutdown().await.unwrap();
+    harness.shutdown().await.unwrap();
 }

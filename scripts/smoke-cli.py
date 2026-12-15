@@ -47,6 +47,100 @@ async def request(write, read, number, method, params):
             return value["result"]
 
 
+def message(number, method, params):
+    return json.dumps({"jsonrpc": "2.0", "id": number, "method": method, "params": params}) + "\n"
+
+
+def replies(stdout):
+    values = (json.loads(line) for line in stdout.decode().splitlines() if line.strip())
+    return {value["id"]: value for value in values if "id" in value and "method" not in value}
+
+
+async def startup(process):
+    address = (await asyncio.wait_for(process.stderr.readline(), timeout=15)).decode().strip()
+    token_file = (await asyncio.wait_for(process.stderr.readline(), timeout=15)).decode().strip()
+    assert address.startswith("ACP listening on "), address
+    assert token_file.startswith("ACP token file: "), token_file
+    return address.removeprefix("ACP listening on "), token_file.removeprefix("ACP token file: ")
+
+
+async def connect(address, token_file):
+    host, port = address.rsplit(":", 1)
+    read, write = await asyncio.wait_for(asyncio.open_connection(host, int(port)), timeout=15)
+    token = pathlib.Path(token_file).read_text().strip()
+    write.write((json.dumps({"jsonrpc": "2.0", "method": "infx/authenticate",
+                             "params": {"token": token}}) + "\n").encode())
+    await write.drain()
+    return read, write
+
+
+async def run_with_input(args, data):
+    process = await asyncio.create_subprocess_exec(
+        binary, *args, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE, limit=1024 * 1024)
+    stdout, stderr = await asyncio.wait_for(process.communicate(data.encode()), timeout=30)
+    assert process.returncode == 0, stderr
+    assert not stderr, stderr
+    return stdout
+
+
+async def stdio_eof_smoke(root):
+    # Input ends right after the requests; every reply still arrives.
+    stdout = await run_with_input(["acp", "--workspace", root],
+        message(1, "initialize", {"protocolVersion": 1}) + message(2, "session/new", {}))
+    answered = replies(stdout)
+    assert answered[1]["result"]["protocolVersion"] == 1, answered
+    assert answered[2]["result"]["sessionId"], answered
+
+
+async def bridge_smoke(address, token_file, session):
+    stdout = await run_with_input(["acp", "--connect", address, "--token-file", token_file],
+        message(1, "initialize", {"protocolVersion": 1})
+        + message(2, "fx/turn/status", {"sessionId": session}))
+    answered = replies(stdout)
+    assert answered[1]["result"]["protocolVersion"] == 1, answered
+    assert answered[2]["result"]["sessionId"] == session, answered
+    with tempfile.TemporaryDirectory() as directory:
+        wrong = pathlib.Path(directory) / "wrong.token"
+        wrong.write_text("0" * 64)
+        stdout = await run_with_input(["acp", "--connect", address, "--token-file", str(wrong)],
+            message(1, "initialize", {"protocolVersion": 1}))
+        assert not stdout, stdout
+
+
+async def accept_failure_smoke(root):
+    """Running out of file descriptors must not stop the listener."""
+    if os.name == "nt":
+        return
+    import resource
+    hard = resource.getrlimit(resource.RLIMIT_NOFILE)[1]
+    process = await asyncio.create_subprocess_exec(
+        binary, "acp", "--listen", "127.0.0.1:0", "--workspace", root,
+        stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.PIPE,
+        preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_NOFILE, (32, hard)))
+    try:
+        address, token_file = await startup(process)
+        host, port = address.rsplit(":", 1)
+        crowd = [await asyncio.open_connection(host, int(port)) for _ in range(40)]
+        await asyncio.sleep(1)
+        for _, write in crowd:
+            write.close()
+        await asyncio.sleep(1)
+        read, write = await connect(address, token_file)
+        try:
+            assert (await request(write, read, 1, "initialize", {"protocolVersion": 1}))["protocolVersion"] == 1
+        finally:
+            write.close()
+        process.send_signal(signal.SIGINT)
+        assert await asyncio.wait_for(process.wait(), timeout=15) == 0
+        assert not await process.stderr.read()
+    finally:
+        if process.returncode is None:
+            process.kill()
+            await process.wait()
+
+
 async def acp_smoke(root):
     options = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {}
     process = await asyncio.create_subprocess_exec(
@@ -54,24 +148,24 @@ async def acp_smoke(root):
         stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE, limit=1024 * 1024, **options)
     try:
-        startup = (await asyncio.wait_for(process.stderr.readline(), timeout=15)).decode().strip()
-        assert startup.startswith("ACP listening on "), startup
-        host, port = startup.removeprefix("ACP listening on ").rsplit(":", 1)
+        address, token_file = await startup(process)
         await request(process.stdin, process.stdout, 1, "initialize", {"protocolVersion": 1})
         session = (await request(process.stdin, process.stdout, 2, "session/new", {}))["sessionId"]
-        read, write = await asyncio.wait_for(asyncio.open_connection(host, int(port)), timeout=15)
+        read, write = await connect(address, token_file)
         try:
             await request(write, read, 1, "initialize", {"protocolVersion": 1})
             assert (await request(write, read, 2, "fx/turn/status", {"sessionId": session}))["sessionId"] == session
             process.stdin.close()
             await process.stdin.wait_closed()
             assert (await request(write, read, 3, "fx/turn/status", {"sessionId": session}))["state"] == "idle"
+            await bridge_smoke(address, token_file, session)
         finally:
             write.close()
             await write.wait_closed()
         process.send_signal(signal.CTRL_BREAK_EVENT if os.name == "nt" else signal.SIGINT)
         assert await asyncio.wait_for(process.wait(), timeout=15) == 0
         assert not await process.stderr.read()
+        assert not pathlib.Path(token_file).exists(), "the token file outlived the listener"
     finally:
         if process.returncode is None:
             process.kill()
@@ -97,4 +191,7 @@ with tempfile.TemporaryDirectory() as root:
         thread.join()
 
     asyncio.run(acp_smoke(root))
-print("CLI model turn, stdio/listener shared state, independent detach, and shutdown passed")
+    asyncio.run(stdio_eof_smoke(root))
+    asyncio.run(accept_failure_smoke(root))
+print("CLI model turn, stdio/listener shared state, token, bridge, end of input, "
+      "accept failures, independent detach, and shutdown passed")

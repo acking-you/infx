@@ -1,5 +1,6 @@
 //! The stdio side of `infx acp --connect`: one ACP client on stdin/stdout,
 //! forwarded to a running listener.
+use super::auth;
 use crate::{Error, Result};
 use std::net::SocketAddr;
 use tokio::{
@@ -13,17 +14,20 @@ enum Ended {
     Requests(Result<()>),
 }
 
-/// Connect an ACP stdio client to an already running INFX listener.
+/// Connect an ACP stdio client to an already running INFX listener, using
+/// the listener's [token](super::Listener::token).
 ///
 /// When stdin ends, the bridge tells the listener that no more requests
 /// follow and keeps copying replies to stdout until the listener closes
 /// the connection, so requests already sent are still answered.
-pub async fn bridge_stdio(address: SocketAddr) -> Result<()> {
+pub async fn bridge_stdio(address: SocketAddr, token: &str) -> Result<()> {
     if !address.ip().is_loopback() {
         return Err(Error::Invalid("bridge target must be loopback".into()));
     }
     let socket = TcpStream::connect(address).await?;
+    let _ = socket.set_nodelay(true);
     let (mut read, mut write) = socket.into_split();
+    write.write_all(&auth::handshake(token)).await?;
     let mut stdin = tokio::io::stdin();
     let mut stdout = tokio::io::stdout();
     let replies = async {

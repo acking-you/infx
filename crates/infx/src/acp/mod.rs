@@ -1,6 +1,9 @@
 //! ACP attachments to an existing harness. Listener framing is the same
-//! newline-delimited JSON-RPC used by stdio, carried over loopback TCP.
-//! The socket is a trusted local control interface, including tool execution.
+//! newline-delimited JSON-RPC used by stdio, carried over loopback TCP,
+//! after a first line that carries the listener's token. The socket is a
+//! local control interface that grants the whole harness, tool execution
+//! included, to whoever holds the token.
+mod auth;
 mod bridge;
 mod frames;
 mod listener;
@@ -8,6 +11,12 @@ mod peer;
 
 pub use bridge::bridge_stdio;
 pub use listener::Listener;
+
+/// Reads a listener token from a file, such as one written by
+/// [`Listener::write_token_file`]. Surrounding whitespace is ignored.
+pub fn read_token_file(path: impl AsRef<std::path::Path>) -> Result<String> {
+    auth::read_token_file(path.as_ref())
+}
 
 use crate::{Error, Harness, Result};
 use frames::{read_frame, write_frames};
