@@ -168,6 +168,19 @@ impl Harness {
     }
 }
 
+/// The most text `Session::ask` collects.
+const MAX_ANSWER: usize = 8 * 1024 * 1024;
+
+fn push_text(text: &mut String, chunk: &str) -> Result<()> {
+    if text.len() + chunk.len() > MAX_ANSWER {
+        return Err(Error::Invalid(
+            "collected answer exceeds 8 MiB; use streaming".into(),
+        ));
+    }
+    text.push_str(chunk);
+    Ok(())
+}
+
 impl Session {
     /// Convenience interface that collects assistant text. Use `prompt` and
     /// `Harness::subscribe` when the application needs streaming events.
@@ -175,7 +188,7 @@ impl Session {
     /// Text from an earlier turn on this session that is still ending is
     /// left out. If this subscriber misses events
     /// ([`Error::Lagged`](crate::Error::Lagged)) or the text passes 8 MiB,
-    /// `ask` returns the error and the turn is cancelled.
+    /// `ask` returns the error, and a turn still running is cancelled.
     pub async fn ask(&self, text: impl Into<String>) -> Result<Answer> {
         let mut events = self.harness.subscribe();
         let (queued, mut started) = tokio::sync::oneshot::channel();
@@ -185,9 +198,13 @@ impl Session {
             .request_from("session/prompt", params, None, Some(queued));
         tokio::pin!(turn);
         // Events numbered below `start` belong to an earlier turn. Until the
-        // prompt is queued the number is unknown, so events wait in `early`.
+        // prompt is queued the number is unknown, so this session's text
+        // waits in `early`, at most 8 MiB of it; the oldest goes first, as
+        // it is the earlier turn's.
         let mut start = None;
-        let mut early = Vec::new();
+        let mut early: std::collections::VecDeque<(u64, String)> =
+            std::collections::VecDeque::new();
+        let mut early_bytes = 0;
         let mut text = String::new();
         loop {
             tokio::select! {
@@ -196,8 +213,10 @@ impl Session {
                     // A prompt never queued has no events of its own.
                     let first = queued.map_or(u64::MAX, |queued| queued.sequence);
                     start = Some(first);
-                    for event in early.drain(..) {
-                        self.collect_from(first, &mut text, &event)?;
+                    for (sequence, chunk) in early.drain(..) {
+                        if sequence >= first {
+                            push_text(&mut text, &chunk)?;
+                        }
                     }
                 },
                 result = &mut turn => {
@@ -206,8 +225,10 @@ impl Session {
                         Some(first) => first,
                         None => started.try_recv().map_or(u64::MAX, |queued| queued.sequence),
                     };
-                    for event in early.drain(..) {
-                        self.collect_from(first, &mut text, &event)?;
+                    for (sequence, chunk) in early.drain(..) {
+                        if sequence >= first {
+                            push_text(&mut text, &chunk)?;
+                        }
                     }
                     // A harness that closed right after answering has
                     // nothing more to give; the answer stands.
@@ -224,7 +245,14 @@ impl Session {
                     let event = event?;
                     match start {
                         Some(first) => self.collect_from(first, &mut text, &event)?,
-                        None => early.push(event),
+                        None => if let Some(chunk) = self.chunk(&event) {
+                            early_bytes += chunk.len();
+                            early.push_back((event.sequence, chunk.to_owned()));
+                            while early_bytes > MAX_ANSWER {
+                                let (_, dropped) = early.pop_front().unwrap();
+                                early_bytes -= dropped.len();
+                            }
+                        },
                     }
                 },
             }
@@ -233,26 +261,21 @@ impl Session {
 
     /// Collects `event`'s text if it is numbered `first` or later.
     fn collect_from(&self, first: u64, text: &mut String, event: &crate::Event) -> Result<()> {
-        if event.sequence >= first {
-            self.collect_text(text, event)?;
+        match self.chunk(event) {
+            Some(chunk) if event.sequence >= first => push_text(text, chunk),
+            _ => Ok(()),
         }
-        Ok(())
     }
 
-    fn collect_text(&self, text: &mut String, event: &crate::Event) -> Result<()> {
+    /// The answer text `event` carries for this session, if any.
+    fn chunk<'a>(&self, event: &'a crate::Event) -> Option<&'a str> {
         if event.params["sessionId"] == self.id
             && event.params["update"]["sessionUpdate"] == "agent_message_chunk"
         {
-            if let Some(chunk) = event.params["update"]["content"]["text"].as_str() {
-                if text.len() + chunk.len() > 8 * 1024 * 1024 {
-                    return Err(Error::Invalid(
-                        "collected answer exceeds 8 MiB; use streaming".into(),
-                    ));
-                }
-                text.push_str(chunk);
-            }
+            event.params["update"]["content"]["text"].as_str()
+        } else {
+            None
         }
-        Ok(())
     }
     pub fn id(&self) -> &str {
         &self.id
@@ -263,7 +286,11 @@ impl Session {
     /// Runs one turn and returns how it ended. A harness runs one turn at a
     /// time across all its sessions and ACP clients; a prompt sent while
     /// another turn runs fails with [`Error::TurnActive`](crate::Error::TurnActive).
-    /// Dropping the future cancels the turn.
+    /// After a dropped turn, a prompt first waits up to 30 seconds for that
+    /// turn to end in fx. Every prompt takes the turn, fx commands such as
+    /// `/ps` included; use [`status`](Self::status) to look at a running
+    /// turn and [`steer`](Self::steer) to redirect it. Dropping the future
+    /// cancels the turn.
     ///
     /// A live `Session` keeps its harness's engine running, as a
     /// [`Harness`] clone does.

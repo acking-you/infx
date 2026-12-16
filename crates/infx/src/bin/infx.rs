@@ -420,17 +420,27 @@ async fn start_listener(
 }
 
 async fn prompt_once(harness: &Harness, prompt: String, interrupts: &mut Interrupts) -> Result<()> {
-    let session = harness.session().await?;
+    let interrupted = interrupts.next();
+    tokio::pin!(interrupted);
+    let session = tokio::select! {
+        session = harness.session() => session?,
+        () = &mut interrupted => return Err(Error::Invalid("interrupted".into())),
+    };
     let mut events = harness.subscribe();
     let turn = session.prompt(prompt);
     tokio::pin!(turn);
-    let interrupted = interrupts.next();
-    tokio::pin!(interrupted);
     loop {
         tokio::select! {
             result = &mut turn => {
                 result?;
-                while let Some(event) = events.try_recv()? { print_event(&event)?; }
+                // The turn is over; a harness that closes now ends the text.
+                loop {
+                    match events.try_recv() {
+                        Ok(Some(event)) => print_event(&event)?,
+                        Ok(None) | Err(Error::Closed) => break,
+                        Err(error) => return Err(error),
+                    }
+                }
                 break;
             },
             () = &mut interrupted => {
@@ -444,16 +454,20 @@ async fn prompt_once(harness: &Harness, prompt: String, interrupts: &mut Interru
             }
         }
     }
-    println!();
+    use std::io::Write;
+    writeln!(std::io::stdout().lock())?;
     Ok(())
 }
 
+/// Writes an answer's text. A closed stdout, as under `| head`, is an error
+/// that ends the run and its cleanup, not a panic.
 fn print_event(event: &infx::Event) -> Result<()> {
     if event.params["update"]["sessionUpdate"] == "agent_message_chunk" {
         if let Some(text) = event.params["update"]["content"]["text"].as_str() {
             use std::io::Write;
-            print!("{text}");
-            std::io::stdout().flush()?;
+            let mut stdout = std::io::stdout().lock();
+            stdout.write_all(text.as_bytes())?;
+            stdout.flush()?;
         }
     }
     Ok(())

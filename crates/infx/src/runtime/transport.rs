@@ -192,9 +192,12 @@ fn dispatch(inner: &Arc<Inner>, mut message: Value, executor: &tokio::runtime::H
             let mut callbacks = inner.callbacks.lock().unwrap();
             if let Some(cancel) = callbacks.running.remove(&params["requestId"].to_string()) {
                 let _ = cancel.send(());
-            } else if let Some(id) = params["requestId"].as_u64()
-                && callbacks.highest.is_none_or(|highest| id > highest)
-            {
+            } else if let Some(id) = params["requestId"].as_u64() {
+                // fx writes its requests outside the lock that numbers them,
+                // so a cancel can come before its request, even one with a
+                // lower ID than a request already read. fx never reuses an
+                // ID, so keeping a cancel for a request that is already done
+                // costs nothing but room.
                 callbacks.early.insert(id);
                 if callbacks.early.len() > MAX_PENDING {
                     callbacks.early.pop_first();
@@ -265,12 +268,7 @@ fn dispatch_request(
     let (cancel, mut cancelled_by_fx) = oneshot::channel();
     let taken_back = {
         let mut callbacks = inner.callbacks.lock().unwrap();
-        let taken_back = id.as_u64().is_some_and(|id| {
-            callbacks.highest = callbacks.highest.max(Some(id));
-            let taken_back = callbacks.early.remove(&id);
-            callbacks.early.retain(|early| *early > id);
-            taken_back
-        });
+        let taken_back = id.as_u64().is_some_and(|id| callbacks.early.remove(&id));
         if !taken_back {
             callbacks.running.insert(key.clone(), cancel);
         }

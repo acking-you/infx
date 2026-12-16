@@ -108,8 +108,9 @@ const DRAIN_WAIT: Duration = Duration::from_secs(30);
 /// its frame stays queued until the writer reaches it, so `MAX_PENDING`
 /// alone does not bound the queue.
 const MAX_QUEUED: usize = 1024;
-/// A `session/cancel` gets room beyond `MAX_QUEUED`, so a busy queue does
-/// not keep a turn from being cancelled.
+/// A cancel, `session/cancel` or a peer's `$/cancel_request`, gets room
+/// beyond `MAX_QUEUED`, so a busy queue does not keep work from being
+/// cancelled.
 const MAX_QUEUED_CANCELS: usize = 2 * MAX_QUEUED;
 
 struct Waiting {
@@ -132,11 +133,9 @@ pub(crate) struct Queued {
 #[derive(Default)]
 pub(crate) struct Callbacks {
     pub(crate) running: HashMap<String, oneshot::Sender<()>>,
-    /// The highest numeric ID among fx's requests so far. fx's IDs only
-    /// grow, so a cancel for a higher one names a request not read yet.
-    pub(crate) highest: Option<u64>,
-    /// Cancels for requests not read yet: fx can write a cancel before the
-    /// request it takes back. At most `MAX_PENDING` are kept.
+    /// Cancels that matched no running request: fx can write a cancel
+    /// before the request it takes back. The `MAX_PENDING` highest IDs are
+    /// kept; fx numbers its requests in order, so the oldest go first.
     pub(crate) early: BTreeSet<u64>,
 }
 
@@ -438,7 +437,7 @@ impl Harness {
         if *self.0.closed.borrow() {
             return Err(Error::Closed);
         }
-        let limit = if cancel {
+        let limit = if cancel || method == "$/cancel_request" {
             MAX_QUEUED_CANCELS
         } else {
             MAX_QUEUED

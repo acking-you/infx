@@ -304,7 +304,9 @@ When a client ends its input, as `echo ... | infx acp` does, INFX answers the
 requests it already sent, then closes; permission prompts to that client fail.
 A TCP client that exits ends its input the same way, so its turn runs until it
 finishes or a reply fails to send. A broken connection cancels that client's
-prompts. Either way the engine, provider setup, and saved session remain.
+prompts. A frame that is not JSON-RPC 2.0, or a request ID that is not a
+string or an integer, ends that client's attachment and cancels its prompts.
+Either way the engine, provider setup, and saved session remain.
 `infx acp --connect` fails if the listener closes before its input ends or with
 requests unanswered.
 
