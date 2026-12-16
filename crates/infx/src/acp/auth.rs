@@ -151,12 +151,31 @@ fn write_private(path: &Path, token: &str) -> std::io::Result<()> {
     };
     let written = fill(&mut file, token).and_then(|()| {
         drop(file);
-        std::fs::rename(&candidate, path)
+        rename(&candidate, path)
     });
     if written.is_err() {
         let _ = std::fs::remove_file(&candidate);
     }
     written
+}
+
+/// Renames `from` over `to`. On Windows a scanner or indexer can hold a
+/// file just written for a moment, so a refused rename is tried again.
+fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut tries = 0;
+    loop {
+        match std::fs::rename(from, to) {
+            Err(error)
+                if cfg!(windows)
+                    && error.kind() == std::io::ErrorKind::PermissionDenied
+                    && tries < 10 =>
+            {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            result => return result,
+        }
+    }
 }
 
 fn create_private(path: &Path) -> std::io::Result<std::fs::File> {
