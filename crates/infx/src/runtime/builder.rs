@@ -142,8 +142,10 @@ impl Builder {
         let harness = start(native, tools, self.handler, workspace, home, temporary)?;
         if let Err(error) = harness.initialize().await {
             // Close fx now, so its temporary state directory is gone when
-            // this returns rather than when its threads finish.
-            let _ = harness.shutdown().await;
+            // this returns rather than when its threads finish. An fx that
+            // stopped answering may not close, so the wait is bounded.
+            let _ =
+                tokio::time::timeout(std::time::Duration::from_secs(10), harness.shutdown()).await;
             return Err(error);
         }
         Ok(harness)

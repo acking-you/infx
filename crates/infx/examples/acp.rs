@@ -52,8 +52,11 @@ async fn run() -> Result<()> {
                 result = &mut stdio, if stdio_open => {
                     // Stdio ending, by EOF or an error, detaches it while
                     // listener clients keep working.
-                    if let Err(error) = result {
-                        eprintln!("stdio ACP client ended: {error}");
+                    match result {
+                        // The engine itself is gone: nothing is left to serve.
+                        Err(Error::Closed) => break Err(Error::Closed),
+                        Err(error) => eprintln!("stdio ACP client ended: {error}"),
+                        Ok(()) => {}
                     }
                     stdio_open = false;
                 }
