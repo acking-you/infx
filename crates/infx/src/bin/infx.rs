@@ -45,13 +45,42 @@ async fn run() -> Result<()> {
         return acp::bridge_stdio(address, token.trim()).await;
     }
     let harness = build(&options).await?;
-    let result = if let Some(prompt) = options.prompt {
-        prompt_once(&harness, prompt).await
-    } else {
-        serve(&harness, options.stdio, options.listen, options.token_file).await
+    let mut interrupts = match Interrupts::new() {
+        Ok(interrupts) => interrupts,
+        Err(error) => {
+            let _ = harness.shutdown().await;
+            return Err(error.into());
+        }
     };
-    let shutdown = harness.shutdown().await;
-    result.and(shutdown)
+    let mut listener = None;
+    let result = match options.prompt {
+        Some(prompt) => prompt_once(&harness, prompt, &mut interrupts).await,
+        None => serve(&harness, &options, &mut listener, &mut interrupts).await,
+    };
+    // Shutting down can take a while; a signal meanwhile ends the CLI at
+    // once, as Ctrl-C would without a handler.
+    tokio::select! {
+        result = finish(&harness, result, listener) => result,
+        () = interrupts.next() => Err(Error::Invalid("interrupted during shutdown".into())),
+    }
+}
+
+/// Stops the listener, if any, and then the harness.
+async fn finish(
+    harness: &Harness,
+    result: Result<()>,
+    listener: Option<(acp::Listener, PathBuf)>,
+) -> Result<()> {
+    let result = match listener {
+        Some((listener, path)) => {
+            // The token is useless once the listener is gone. Leave a file
+            // that another listener has since written in its place.
+            let removed = listener.remove_token_file(&path);
+            result.and(listener.shutdown().await).and(removed)
+        }
+        None => result,
+    };
+    result.and(harness.shutdown().await)
 }
 
 /// What the command line asks for.
@@ -252,53 +281,46 @@ async fn build(options: &Options) -> Result<Harness> {
 }
 
 /// Serves ACP on stdio, a loopback listener, or both, until interrupted or
-/// until the native engine stops.
+/// until the native engine stops. A started listener is left in `listener`
+/// for [`finish`] to stop.
 async fn serve(
     harness: &Harness,
-    stdio: bool,
-    listen: Option<SocketAddr>,
-    token_file: Option<PathBuf>,
+    options: &Options,
+    listener: &mut Option<(acp::Listener, PathBuf)>,
+    interrupts: &mut Interrupts,
 ) -> Result<()> {
-    // One listener for the whole run, so no signal falls between two.
-    let interrupted = interrupt();
-    tokio::pin!(interrupted);
-    let listener = match listen {
-        Some(address) => Some(start_listener(harness, address, token_file).await?),
-        None => None,
-    };
+    if let Some(address) = options.listen {
+        let token_file = options.token_file.clone();
+        *listener = Some(start_listener(harness, address, token_file).await?);
+    }
+    // An engine that stops by itself ends the CLI; its exit status is
+    // reported by the shutdown that follows.
     let stopped = async {
         tokio::select! {
-            result = &mut interrupted => result.map_err(Error::from),
-            () = harness.wait_closed() => Err(Error::Closed),
+            () = interrupts.next() => {},
+            () = harness.wait_closed() => {},
         }
     };
-    let result = if stdio || listener.is_none() {
-        tokio::pin!(stopped);
-        tokio::select! {
-            result = harness.serve_stdio() => match (result, &listener) {
-                // Listener clients keep working after stdio detaches.
-                (Err(error), Some(_)) => {
-                    eprintln!("stdio attachment closed: {error}");
-                    stopped.await
-                }
-                (Ok(()), Some(_)) => stopped.await,
-                (result, None) => result,
-            },
-            result = &mut stopped => result,
-        }
-    } else {
-        stopped.await
-    };
-    let Some((listener, path)) = listener else {
-        return result;
-    };
-    // The token is useless once the listener is gone. Leave a file that
-    // another listener has since written in its place.
-    let removed = listener.remove_token_file(&path);
-    // A second signal during a slow shutdown ends the CLI at once.
+    tokio::pin!(stopped);
+    if !options.stdio && listener.is_some() {
+        stopped.await;
+        return Ok(());
+    }
     tokio::select! {
-        shutdown = listener.shutdown() => result.and(shutdown).and(removed),
-        _ = interrupt() => Err(Error::Invalid("interrupted during shutdown".into())),
+        result = harness.serve_stdio() => match (result, listener.is_some()) {
+            // Listener clients keep working after stdio detaches.
+            (Err(error), true) => {
+                eprintln!("stdio attachment closed: {error}");
+                stopped.await;
+                Ok(())
+            }
+            (Ok(()), true) => {
+                stopped.await;
+                Ok(())
+            }
+            (result, false) => result,
+        },
+        () = &mut stopped => Ok(()),
     }
 }
 
@@ -321,13 +343,12 @@ async fn start_listener(
     Ok((listener, path))
 }
 
-async fn prompt_once(harness: &Harness, prompt: String) -> Result<()> {
+async fn prompt_once(harness: &Harness, prompt: String, interrupts: &mut Interrupts) -> Result<()> {
     let session = harness.session().await?;
     let mut events = harness.subscribe();
     let turn = session.prompt(prompt);
     tokio::pin!(turn);
-    // One listener for the whole turn, so no signal falls between two.
-    let interrupted = interrupt();
+    let interrupted = interrupts.next();
     tokio::pin!(interrupted);
     loop {
         tokio::select! {
@@ -336,8 +357,7 @@ async fn prompt_once(harness: &Harness, prompt: String) -> Result<()> {
                 while let Some(event) = events.try_recv()? { print_event(&event)?; }
                 break;
             },
-            result = &mut interrupted => {
-                result?;
+            () = &mut interrupted => {
                 // A cancel that cannot be queued still ends the CLI.
                 let _ = session.cancel();
                 return Err(Error::Invalid("interrupted".into()));
@@ -363,25 +383,52 @@ fn print_event(event: &infx::Event) -> Result<()> {
     Ok(())
 }
 
-async fn interrupt() -> std::io::Result<()> {
+/// Ctrl-C and, on Unix, SIGTERM (on Windows, Ctrl-Break), listened for
+/// once for the whole run, so no signal falls between two listeners. A
+/// service manager's stop ends the CLI as Ctrl-C does, so the listener's
+/// token file is removed then too. SIGHUP keeps its own handling, so
+/// `nohup` still keeps the CLI running.
+struct Interrupts {
     #[cfg(windows)]
-    {
-        let mut ctrl_break = tokio::signal::windows::ctrl_break()?;
-        tokio::select! {
-            result = tokio::signal::ctrl_c() => result,
-            _ = ctrl_break.recv() => Ok(()),
-        }
-    }
-    // A service manager's stop ends the CLI as Ctrl-C does, so the
-    // listener's token file is removed then too. SIGHUP keeps its own
-    // handling, so `nohup` still keeps the CLI running.
+    ctrl_c: tokio::signal::windows::CtrlC,
+    #[cfg(windows)]
+    ctrl_break: tokio::signal::windows::CtrlBreak,
     #[cfg(not(windows))]
-    {
+    interrupt: tokio::signal::unix::Signal,
+    #[cfg(not(windows))]
+    terminate: tokio::signal::unix::Signal,
+}
+
+impl Interrupts {
+    #[cfg(windows)]
+    fn new() -> std::io::Result<Self> {
+        use tokio::signal::windows::{ctrl_break, ctrl_c};
+        Ok(Self {
+            ctrl_c: ctrl_c()?,
+            ctrl_break: ctrl_break()?,
+        })
+    }
+
+    #[cfg(not(windows))]
+    fn new() -> std::io::Result<Self> {
         use tokio::signal::unix::{SignalKind, signal};
-        let mut terminate = signal(SignalKind::terminate())?;
+        Ok(Self {
+            interrupt: signal(SignalKind::interrupt())?,
+            terminate: signal(SignalKind::terminate())?,
+        })
+    }
+
+    /// Waits for the next signal.
+    async fn next(&mut self) {
+        #[cfg(windows)]
         tokio::select! {
-            result = tokio::signal::ctrl_c() => result,
-            _ = terminate.recv() => Ok(()),
+            _ = self.ctrl_c.recv() => {},
+            _ = self.ctrl_break.recv() => {},
+        }
+        #[cfg(not(windows))]
+        tokio::select! {
+            _ = self.interrupt.recv() => {},
+            _ = self.terminate.recv() => {},
         }
     }
 }

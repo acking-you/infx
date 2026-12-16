@@ -165,7 +165,8 @@ downloads. Python 3 is used only for repository preparation and verification.
 On Windows, use PowerShell or a developer terminal, and use `python` in place
 of `python3` in the repository commands below. Git Bash is recommended for
 the native shell tools; fx also discovers installed PowerShell and cmd shells.
-The CLI accepts both Ctrl-C and Ctrl-Break for graceful shutdown.
+The CLI accepts both Ctrl-C and Ctrl-Break for graceful shutdown; a second
+one while it shuts down ends it at once.
 
 The SQLite comparison describes the product direction: explicit ownership, an
 embedded deployment model, and a small integration surface. It is not a claim
