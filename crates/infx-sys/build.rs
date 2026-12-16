@@ -35,7 +35,9 @@ fn main() {
         PathBuf::from(path)
     } else if cfg!(feature = "build-from-source") {
         let manifest = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
-        let source = env::var_os("INFX_FX_SOURCE")
+        let custom_source = env::var_os("INFX_FX_SOURCE");
+        let source = custom_source
+            .clone()
             .map(PathBuf::from)
             .unwrap_or_else(|| {
                 let bundled = manifest.join("native");
@@ -87,6 +89,18 @@ fn main() {
             revision.len() == 40 && revision.bytes().all(|byte| byte.is_ascii_hexdigit()),
             "invalid fx source revision"
         );
+        // The bundled source and the vendor checkout must be the fx release
+        // the prebuilt libraries come from; INFX_FX_SOURCE may be any fx.
+        if custom_source.is_none() {
+            let expected: serde_json::Value =
+                serde_json::from_str(include_str!("native-release.json"))
+                    .expect("pinned native release manifest");
+            assert_eq!(
+                expected["revision"].as_str(),
+                Some(revision.as_str()),
+                "fx source revision differs from native-release.json; update vendor/fx or the pin"
+            );
+        }
         let zig = zig_compiler();
         let version = Command::new(&zig)
             .arg("version")
@@ -128,6 +142,13 @@ fn main() {
             expected["revision"].as_str(),
             Some(revision.as_str()),
             "native release revision mismatch"
+        );
+        let digest = env::var(format!("{metadata}_LIBRARY_SHA256"))
+            .expect("native package did not provide its library checksum");
+        assert_eq!(
+            expected["targets"][&target]["library_sha256"].as_str(),
+            Some(digest.as_str()),
+            "native library checksum differs from native-release.json"
         );
         PathBuf::from(
             env::var_os(format!("{metadata}_LIB_DIR"))

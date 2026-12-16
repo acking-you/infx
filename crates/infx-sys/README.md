@@ -7,7 +7,8 @@ Default builds statically link a pinned fx v0.0.23 release from a target-specifi
 platform crate. Linux GNU and macOS support x86_64/aarch64; Windows supports
 x86_64 MSVC. Consumers need their normal Rust linker and platform SDK, with no
 Zig installation or build-script network access. Platform packages validate
-the native archive checksum, target, and ABI; this crate also checks the revision.
+the native library checksum, target, and ABI; this crate also checks the
+revision and that checksum against its release lock.
 
 Select `--no-default-features --features build-from-source` for a source build.
 Repository builds use the fx submodule; packaged builds use the included source

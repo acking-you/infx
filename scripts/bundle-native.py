@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Stage a self-contained fx source bundle for cargo package; never publish."""
+import json
 import pathlib
 import shutil
 import subprocess
@@ -20,6 +21,9 @@ if destination.exists():
     sys.exit(f"Bundle already exists at {destination}; remove that generated directory before restaging.")
 
 revision = git("rev-parse", "HEAD").decode().strip()
+pinned = json.loads((root / "crates/infx-sys/native-release.json").read_text())["revision"]
+if revision != pinned:
+    sys.exit(f"vendor/fx is at {revision}, but native-release.json pins {pinned}; move one of them first.")
 files = git("ls-files", "-z", "src", "include", "build.zig", "build.zig.zon", "build_test_env.zig", "build_cold_blobs.zig", "LICENSE", "THIRD_PARTY_NOTICES.md").decode().split("\0")
 destination.mkdir(parents=True)
 try:

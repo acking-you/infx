@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Verify actual .crate packages through an offline registry substitute, without publishing."""
+"""Verify actual .crate packages through an offline registry substitute, without publishing.
+
+Usage: python3 scripts/verify-packages.py [--source-build]
+"""
 import hashlib
 import json
 import os
@@ -32,7 +35,8 @@ def add_to_registry(archive, vendor):
     return directory
 
 
-def verify(work):
+def verify(work, source_build):
+    original = os.environ.copy()
     # A failed compiler path also detects accidental provisioning when Zig is
     # installed on a maintainer's machine. CI additionally starts without Zig.
     os.environ["ZIG"] = str(work / "zig-must-not-be-used")
@@ -102,13 +106,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     run(["cargo", "clippy", "--manifest-path", str(notebook / "Cargo.toml"), "--all-targets", *cargo_config, "--", "-D", "warnings"])
     notebook_binary = notebook / "target/debug" / ("infx-notebook.exe" if os.name == "nt" else "infx-notebook")
     run([sys.executable, "scripts/smoke-examples.py", "--notebook", str(notebook_binary)])
+    if source_build:
+        # A crates.io user's `--features build-from-source`: the packaged
+        # bundle and its REVISION, with no repository checkout to fall back
+        # on. This one may provision Zig.
+        os.environ.clear()
+        os.environ.update(original)
+        os.environ.pop("INFX_FX_LIB_DIR", None)
+        os.environ.pop("INFX_FX_SOURCE", None)
+        run(["cargo", "build", "--manifest-path", str(vendor / f"infx-sys-{VERSION}" / "Cargo.toml"),
+             "--no-default-features", "--features", "build-from-source",
+             "--target-dir", str(work / "source-build"), *cargo_config])
+        print("Built the packaged infx-sys from its bundled fx source.")
     print(f"Verified seven .crate packages from fx {revision}. No crates were published.")
 
 
 def main():
+    # --source-build also builds the packaged infx-sys from its bundled fx
+    # source, which takes as long as a source build.
+    source_build = "--source-build" in sys.argv[1:]
     # Extracted registry packages must not inherit the repository workspace.
     with tempfile.TemporaryDirectory(prefix="infx-package-verification-") as directory:
-        verify(Path(directory))
+        verify(Path(directory), source_build)
 
 
 if __name__ == "__main__":
