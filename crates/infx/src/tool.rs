@@ -54,6 +54,9 @@ pub trait Tool: Send + Sync + 'static {
 
 /// Handles agent-to-host requests, including `session/request_permission`.
 /// The default handler rejects permission and fails unsupported requests.
+///
+/// When fx takes a request back with `$/cancel_request`, the returned
+/// future is dropped; that notice is not passed on as an `Event`.
 pub trait ClientHandler: Send + Sync + 'static {
     fn request(&self, method: String, params: Value) -> BoxFuture<'_, Result<Value>>;
 }

@@ -15,7 +15,7 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -30,7 +30,7 @@ pub(crate) const MAX_FRAME: usize = 8 * 1024 * 1024;
 /// The largest frame infx reads back. fx passes an oversize frame on in
 /// pieces instead of failing, so a reply can be larger than what fx reads.
 pub(crate) const MAX_OUTPUT_FRAME: usize = 64 * 1024 * 1024;
-const MAX_PENDING: usize = 128;
+pub(crate) const MAX_PENDING: usize = 128;
 type Pending = HashMap<u64, oneshot::Sender<Result<Value>>>;
 
 /// A frame for the writer thread, with a channel for the write's result when
@@ -117,6 +117,29 @@ struct Waiting {
     cancelled: bool,
 }
 
+/// What a caller of `request_from` learns once the request is queued.
+pub(crate) struct Queued {
+    /// The ID fx knows the request by.
+    pub(crate) id: u64,
+    /// The sequence number the next event gets. A prompt's turn is claimed
+    /// by then, so events from an earlier turn on the session have lower
+    /// numbers.
+    pub(crate) sequence: u64,
+}
+
+/// fx's requests to the host that are being answered, by fx's ID as JSON
+/// text, and fx's cancels that came before their request.
+#[derive(Default)]
+pub(crate) struct Callbacks {
+    pub(crate) running: HashMap<String, oneshot::Sender<()>>,
+    /// The highest numeric ID among fx's requests so far. fx's IDs only
+    /// grow, so a cancel for a higher one names a request not read yet.
+    pub(crate) highest: Option<u64>,
+    /// Cancels for requests not read yet: fx can write a cancel before the
+    /// request it takes back. At most `MAX_PENDING` are kept.
+    pub(crate) early: BTreeSet<u64>,
+}
+
 /// How a prompt's wait for the turn slot ended.
 enum Claim {
     Claimed,
@@ -140,9 +163,9 @@ pub(crate) struct Inner {
     /// their session and whether a cancel for that session came meanwhile,
     /// while they waited for the turn slot or after.
     waiting: Mutex<HashMap<u64, Waiting>>,
-    /// fx's requests to the host that are being answered, by fx's ID as
-    /// JSON text, so fx's `$/cancel_request` can end the right one.
-    callbacks: Mutex<HashMap<String, oneshot::Sender<()>>>,
+    /// fx's requests to the host that are being answered, so fx's
+    /// `$/cancel_request` can end the right one.
+    callbacks: Mutex<Callbacks>,
     /// Wakes the prompts in `waiting` when one of them is cancelled.
     cancelled: Notify,
     /// Frames in the writer's queue.
@@ -241,15 +264,15 @@ impl Harness {
         self.request_from(method, params, None, None).await
     }
 
-    /// `queued` gets the ID fx knows the request by once its frame is
-    /// queued, or is dropped when the request ends before that, so a caller
-    /// can keep later frames behind it.
+    /// `queued` gets the ID fx knows the request by, and where its events
+    /// start, once its frame is queued, or is dropped when the request ends
+    /// before that, so a caller can keep later frames behind it.
     pub(crate) async fn request_from(
         &self,
         method: &str,
         params: Value,
         handler: Option<Arc<dyn ClientHandler>>,
-        queued: Option<oneshot::Sender<u64>>,
+        queued: Option<oneshot::Sender<Queued>>,
     ) -> Result<Value> {
         if *self.0.closed.borrow() {
             return Err(Error::Closed);
@@ -275,10 +298,12 @@ impl Harness {
         }
         let (written, write_result) = oneshot::channel();
         let frame = json!({"jsonrpc":"2.0","id":id,"method":method,"params":params});
+        // fx cannot answer before reading the frame, so every event of this
+        // request comes at or after this number.
+        let sequence = self.0.sequence.load(Ordering::Acquire);
         let queued_frame = self.queue_request(id, &frame, written, guard.turn);
-        // Tell the caller the ID fx knows the request by once it is queued.
         if let (Ok(true), Some(queued)) = (&queued_frame, queued) {
-            let _ = queued.send(id);
+            let _ = queued.send(Queued { id, sequence });
         }
         drop(listed);
         // fx never saw the request, so there is nothing to cancel; the
@@ -349,7 +374,8 @@ impl Harness {
     /// Takes the turn slot for prompt `id`, which the caller has listed in
     /// `waiting`. A prompt dropped just before is still ending in fx, which
     /// refuses a new prompt until then, so this waits up to `DRAIN_WAIT` for
-    /// its reply; a turn that runs is `Busy`. A cancel for the session while
+    /// its reply; a turn that runs, or one still ending after that, is
+    /// `TurnActive`. A cancel for the session while
     /// it waits cancels it: sent now, that cancel would reach fx before this
     /// prompt and end the old turn.
     async fn claim_turn(&self, id: u64, handler: Arc<dyn ClientHandler>) -> Result<Claim> {
@@ -379,7 +405,7 @@ impl Harness {
                         self.0.turn_changed.send_replace(id);
                         return Ok(Claim::Claimed);
                     }
-                    Some(turn) if !turn.draining => return Err(Error::Busy),
+                    Some(turn) if !turn.draining => return Err(Error::TurnActive),
                     Some(_) => {}
                 }
             }
@@ -387,7 +413,7 @@ impl Harness {
                 changed = tokio::time::timeout_at(deadline, changed.changed()) => match changed {
                     Ok(Ok(())) => {}
                     Ok(Err(_)) => return Err(Error::Closed),
-                    Err(_) => return Err(Error::Busy),
+                    Err(_) => return Err(Error::TurnActive),
                 },
                 () = &mut cancelled => {}
                 _ = closed.wait_for(|done| *done) => return Err(Error::Closed),

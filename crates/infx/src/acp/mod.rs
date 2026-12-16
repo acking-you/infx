@@ -248,19 +248,20 @@ impl Harness {
         // request's frame, as the peer sent them. A prompt sent while a
         // dropped turn is still ending in fx waits here for it, at most 30
         // seconds, so a cancel cannot end the old turn in its place.
-        if let Ok(engine_id) = frame_queued.await {
-            running.add(&peer_id, task.id(), engine_id);
+        if let Ok(queued) = frame_queued.await {
+            running.add(&peer_id, task.id(), queued.id);
         }
         Ok(())
     }
 
     /// Passes a peer's notification to fx. A notification has no reply to
     /// carry a refusal, so a busy engine drops it rather than the peer. A
-    /// `session/cancel` instead waits up to `CANCEL_WAIT` for room, then
-    /// ends the attachment as busy: that cancels the peer's turns, and the
-    /// peer learns its cancel was not taken. A `$/cancel_request` names the
-    /// peer's own request; it goes to fx under the ID fx knows that request
-    /// by, and is dropped when no such request of this peer still runs.
+    /// cancel, `session/cancel` or `$/cancel_request`, instead waits up to
+    /// `CANCEL_WAIT` for room, then ends the attachment as busy: that
+    /// cancels the peer's turns, and the peer learns its cancel was not
+    /// taken. A `$/cancel_request` names the peer's own request; it goes to
+    /// fx under the ID fx knows that request by, and is dropped when no such
+    /// request of this peer still runs.
     async fn forward(&self, method: &str, mut params: Value, running: &Running) -> Result<()> {
         if method == "$/cancel_request" {
             let Some(id) = running.engine_id(&params["requestId"]) else {
@@ -268,7 +269,7 @@ impl Harness {
             };
             params["requestId"] = id.into();
         }
-        let cancel = method == "session/cancel";
+        let cancel = method == "session/cancel" || method == "$/cancel_request";
         let deadline = tokio::time::Instant::now() + CANCEL_WAIT;
         loop {
             match self.notify(method, params.clone()) {

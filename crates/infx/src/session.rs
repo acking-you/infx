@@ -171,21 +171,72 @@ impl Harness {
 impl Session {
     /// Convenience interface that collects assistant text. Use `prompt` and
     /// `Harness::subscribe` when the application needs streaming events.
+    ///
+    /// Text from an earlier turn on this session that is still ending is
+    /// left out. If this subscriber misses events
+    /// ([`Error::Lagged`](crate::Error::Lagged)) or the text passes 8 MiB,
+    /// `ask` returns the error and the turn is cancelled.
     pub async fn ask(&self, text: impl Into<String>) -> Result<Answer> {
         let mut events = self.harness.subscribe();
-        let turn = self.prompt(text);
+        let (queued, mut started) = tokio::sync::oneshot::channel();
+        let params = json!({"sessionId":self.id,"prompt":[{"type":"text","text":text.into()}]});
+        let turn = self
+            .harness
+            .request_from("session/prompt", params, None, Some(queued));
         tokio::pin!(turn);
+        // Events numbered below `start` belong to an earlier turn. Until the
+        // prompt is queued the number is unknown, so events wait in `early`.
+        let mut start = None;
+        let mut early = Vec::new();
         let mut text = String::new();
         loop {
             tokio::select! {
+                biased;
+                queued = &mut started, if start.is_none() => {
+                    // A prompt never queued has no events of its own.
+                    let first = queued.map_or(u64::MAX, |queued| queued.sequence);
+                    start = Some(first);
+                    for event in early.drain(..) {
+                        self.collect_from(first, &mut text, &event)?;
+                    }
+                },
                 result = &mut turn => {
-                    let turn = result?;
-                    while let Some(event) = events.try_recv()? { self.collect_text(&mut text, &event)?; }
+                    let turn: TurnResult = serde_json::from_value(result?)?;
+                    let first = match start {
+                        Some(first) => first,
+                        None => started.try_recv().map_or(u64::MAX, |queued| queued.sequence),
+                    };
+                    for event in early.drain(..) {
+                        self.collect_from(first, &mut text, &event)?;
+                    }
+                    // A harness that closed right after answering has
+                    // nothing more to give; the answer stands.
+                    loop {
+                        match events.try_recv() {
+                            Ok(Some(event)) => self.collect_from(first, &mut text, &event)?,
+                            Ok(None) | Err(Error::Closed) => break,
+                            Err(error) => return Err(error),
+                        }
+                    }
                     return Ok(Answer { text, turn });
                 },
-                event = events.recv() => self.collect_text(&mut text, &event?)?,
+                event = events.recv() => {
+                    let event = event?;
+                    match start {
+                        Some(first) => self.collect_from(first, &mut text, &event)?,
+                        None => early.push(event),
+                    }
+                },
             }
         }
+    }
+
+    /// Collects `event`'s text if it is numbered `first` or later.
+    fn collect_from(&self, first: u64, text: &mut String, event: &crate::Event) -> Result<()> {
+        if event.sequence >= first {
+            self.collect_text(text, event)?;
+        }
+        Ok(())
     }
 
     fn collect_text(&self, text: &mut String, event: &crate::Event) -> Result<()> {
@@ -209,11 +260,19 @@ impl Session {
     pub fn harness(&self) -> &Harness {
         &self.harness
     }
+    /// Runs one turn and returns how it ended. A harness runs one turn at a
+    /// time across all its sessions and ACP clients; a prompt sent while
+    /// another turn runs fails with [`Error::TurnActive`](crate::Error::TurnActive).
+    /// Dropping the future cancels the turn.
+    ///
+    /// A live `Session` keeps its harness's engine running, as a
+    /// [`Harness`] clone does.
     pub async fn prompt(&self, text: impl Into<String>) -> Result<TurnResult> {
         self.prompt_content(vec![json!({"type":"text","text":text.into()})])
             .await
     }
-    /// Accepts ACP content blocks, including text, images, and resources.
+    /// Like [`prompt`](Self::prompt), but accepts ACP content blocks,
+    /// including text, images, and resources.
     pub async fn prompt_content(&self, content: Vec<Value>) -> Result<TurnResult> {
         Ok(serde_json::from_value(
             self.harness

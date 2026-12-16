@@ -1,7 +1,7 @@
 //! Moves frames between the harness and the native engine: one writer
 //! thread, one reader thread, and the dispatch of what fx sends back.
 
-use super::{Active, Event, Inner, MAX_FRAME, MAX_OUTPUT_FRAME, Outgoing};
+use super::{Active, Event, Inner, MAX_FRAME, MAX_OUTPUT_FRAME, MAX_PENDING, Outgoing};
 use crate::tool::ClientHandler;
 use crate::{Error, Result, RpcError};
 use serde_json::{Value, json};
@@ -189,12 +189,19 @@ fn dispatch(inner: &Arc<Inner>, mut message: Value, executor: &tokio::runtime::H
             // fx gave up on one of its requests to the host. Its ID means
             // nothing to anyone else, so end that request here instead of
             // passing the notice on as an event.
-            let key = params["requestId"].to_string();
-            if let Some(cancel) = inner.callbacks.lock().unwrap().remove(&key) {
+            let mut callbacks = inner.callbacks.lock().unwrap();
+            if let Some(cancel) = callbacks.running.remove(&params["requestId"].to_string()) {
                 let _ = cancel.send(());
+            } else if let Some(id) = params["requestId"].as_u64()
+                && callbacks.highest.is_none_or(|highest| id > highest)
+            {
+                callbacks.early.insert(id);
+                if callbacks.early.len() > MAX_PENDING {
+                    callbacks.early.pop_first();
+                }
             }
         } else {
-            let sequence = inner.sequence.fetch_add(1, Ordering::Relaxed);
+            let sequence = inner.sequence.fetch_add(1, Ordering::AcqRel);
             let _ = inner.events.send(Event {
                 sequence,
                 method,
@@ -254,9 +261,30 @@ fn dispatch_request(
     params: Value,
     executor: &tokio::runtime::Handle,
 ) {
+    let key = id.to_string();
+    let (cancel, mut cancelled_by_fx) = oneshot::channel();
+    let taken_back = {
+        let mut callbacks = inner.callbacks.lock().unwrap();
+        let taken_back = id.as_u64().is_some_and(|id| {
+            callbacks.highest = callbacks.highest.max(Some(id));
+            let taken_back = callbacks.early.remove(&id);
+            callbacks.early.retain(|early| *early > id);
+            taken_back
+        });
+        if !taken_back {
+            callbacks.running.insert(key.clone(), cancel);
+        }
+        taken_back
+    };
     let mut turn_changed = inner.turn_changed.subscribe();
-    let (turn_id, handler) = match route(inner, &method, &params, &mut turn_changed) {
+    let route = if taken_back {
+        Route::Refuse
+    } else {
+        route(inner, &method, &params, &mut turn_changed)
+    };
+    let (turn_id, handler) = match route {
         Route::Refuse => {
+            inner.callbacks.lock().unwrap().running.remove(&key);
             let _ = send(inner, &reply(id, Err(cancelled())));
             return;
         }
@@ -264,9 +292,6 @@ fn dispatch_request(
     };
     let weak = Arc::downgrade(inner);
     let mut closed = inner.closed.subscribe();
-    let key = id.to_string();
-    let (cancel, mut cancelled_by_fx) = oneshot::channel();
-    inner.callbacks.lock().unwrap().insert(key.clone(), cancel);
     let tool = params["name"]
         .as_str()
         .and_then(|name| inner.tools.get(name))
@@ -285,22 +310,24 @@ fn dispatch_request(
         // or cancelled callbacks do not leave detached futures running.
         let mut task = AbortTask(tokio::spawn(work));
         let result = tokio::select! {
-            _ = closed.wait_for(|done| *done) => return,
+            _ = closed.wait_for(|done| *done) => None,
             // Dropping the work ends the host's side, such as a peer's
             // permission prompt.
-            Ok(()) = &mut cancelled_by_fx => Err(cancelled()),
+            Ok(()) = &mut cancelled_by_fx => Some(Err(cancelled())),
             // fx has given up on the turn's requests, so this answer is
             // only a guard against waiting on one forever.
-            _ = turn_changed.wait_for(|current| *current != turn_id), if turn_id != 0 => Err(cancelled()),
-            result = tokio::time::timeout(Duration::from_secs(300), &mut task.0) => match result {
+            _ = turn_changed.wait_for(|current| *current != turn_id), if turn_id != 0 => Some(Err(cancelled())),
+            result = tokio::time::timeout(Duration::from_secs(300), &mut task.0) => Some(match result {
                 Ok(Ok(result)) => result,
                 Ok(Err(_)) => Err(Error::Invalid("host callback panicked".into())),
                 Err(_) => Err(Error::Timeout),
-            }
+            })
         };
         drop(task);
-        if let Some(inner) = weak.upgrade() {
-            inner.callbacks.lock().unwrap().remove(&key);
+        let Some(inner) = weak.upgrade() else { return };
+        inner.callbacks.lock().unwrap().running.remove(&key);
+        // A closed harness has no fx left to answer.
+        if let Some(result) = result {
             if let Err(error) = send(&inner, &reply(id.clone(), result)) {
                 // An oversized host result must settle the native
                 // waiter instead of leaving the turn parked forever.
@@ -313,7 +340,7 @@ fn dispatch_request(
 fn cancelled() -> Error {
     Error::Rpc(RpcError {
         code: -32800,
-        message: "the prompt was cancelled".into(),
+        message: "the request was cancelled".into(),
         data: None,
     })
 }

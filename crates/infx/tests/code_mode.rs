@@ -323,3 +323,81 @@ async fn fxtool_outlives_another_temporary_harness() {
     .await
     .expect("code mode turns timed out");
 }
+
+/// Sets its flag when dropped.
+#[cfg(unix)]
+struct SetOnDrop(Arc<std::sync::atomic::AtomicBool>);
+#[cfg(unix)]
+impl Drop for SetOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+/// An application tool that never answers, and notes when its work is
+/// dropped.
+#[cfg(unix)]
+struct HangingLookup(Arc<std::sync::atomic::AtomicBool>);
+#[cfg(unix)]
+impl Tool for HangingLookup {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: "hanging_lookup".into(),
+            description: "Read inventory, never finishing".into(),
+            parameters: json!({"type":"object","properties":{},"additionalProperties":false}),
+            read_only: true,
+        }
+    }
+    fn execute(&self, _: ToolCall) -> BoxFuture<'_, Result<ToolOutput>> {
+        let dropped = SetOnDrop(self.0.clone());
+        Box::pin(async move {
+            let _dropped = dropped;
+            std::future::pending().await
+        })
+    }
+}
+
+/// When the command that made an `fxtool` call is killed, fx takes the call
+/// back, and the application tool's work is dropped rather than left to run
+/// until the callback times out.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_killed_commands_tool_call_is_taken_back() {
+    tokio::time::timeout(Duration::from_secs(60), async {
+        let model = model_running(
+            "fxtool hanging_lookup '{}' & pid=$!; sleep 2; kill $pid; wait $pid; echo killed",
+        )
+        .await;
+        let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let workspace = tempfile::tempdir().unwrap();
+        let harness = cached_builder(workspace.path())
+            .tool(HangingLookup(dropped.clone()))
+            .model("openai/gpt-5")
+            .base_url(&model.url)
+            .api_key("test-key")
+            .build()
+            .await
+            .unwrap();
+        let answer = harness
+            .session()
+            .await
+            .unwrap()
+            .ask("Start the lookup, then stop it")
+            .await
+            .unwrap();
+        assert!(answer.text.contains("killed"), "{}", answer.text);
+        for _ in 0..100 {
+            if dropped.load(Ordering::SeqCst) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(
+            dropped.load(Ordering::SeqCst),
+            "the tool call was never taken back"
+        );
+        harness.shutdown().await.unwrap();
+    })
+    .await
+    .expect("killed command turn timed out");
+}
