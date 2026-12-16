@@ -159,7 +159,9 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Parsed> {
             Some(flag) if is_help(&flag) => return Ok(Parsed::Help),
             Some(flag) if flag == "--version" => return Ok(Parsed::Version),
             Some(flag)
-                if TAKES_VALUE.contains(&flag.as_str()) || SWITCHES.contains(&flag.as_str()) =>
+                if flag.starts_with("--")
+                    || TAKES_VALUE.contains(&flag.as_str())
+                    || SWITCHES.contains(&flag.as_str()) =>
             {
                 return Err(Error::Invalid(
                     "run takes its prompt first: infx run <PROMPT> [OPTIONS]".into(),
@@ -566,6 +568,8 @@ mod tests {
         assert!(matches!(parse_line("--version").unwrap(), Parsed::Version));
         assert!(matches!(parse_line("run --help").unwrap(), Parsed::Help));
         assert!(matches!(parse_line("run -h").unwrap(), Parsed::Help));
+        // An unknown flag is not taken as the prompt.
+        assert!(parse_line("run --verbose").is_err());
         assert!(matches!(parse_line("run hi -h").unwrap(), Parsed::Help));
         assert!(matches!(parse_line("acp -h").unwrap(), Parsed::Help));
         assert!(matches!(

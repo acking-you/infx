@@ -140,7 +140,12 @@ impl Builder {
             .map(|(spec, tool)| (spec.name.clone(), tool))
             .collect();
         let harness = start(native, tools, self.handler, workspace, home, temporary)?;
-        harness.initialize().await?;
+        if let Err(error) = harness.initialize().await {
+            // Close fx now, so its temporary state directory is gone when
+            // this returns rather than when its threads finish.
+            let _ = harness.shutdown().await;
+            return Err(error);
+        }
         Ok(harness)
     }
 
