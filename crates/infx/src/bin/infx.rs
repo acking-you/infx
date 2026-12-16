@@ -44,14 +44,10 @@ async fn run() -> Result<()> {
         };
         return acp::bridge_stdio(address, token.trim()).await;
     }
-    let harness = build(&options).await?;
-    let mut interrupts = match Interrupts::new() {
-        Ok(interrupts) => interrupts,
-        Err(error) => {
-            let _ = harness.shutdown().await;
-            return Err(error.into());
-        }
-    };
+    // Listen before starting, so a signal during the start shuts the
+    // harness down, and its temporary state directory is removed.
+    let mut interrupts = Interrupts::new()?;
+    let harness = start(&options, &mut interrupts).await?;
     let mut listener = None;
     let result = match options.prompt {
         Some(prompt) => prompt_once(&harness, prompt, &mut interrupts).await,
@@ -66,6 +62,29 @@ async fn run() -> Result<()> {
         result = finish(&harness, result, listener) => result,
         () = interrupts.next() => Err(Error::Invalid("interrupted during shutdown".into())),
     }
+}
+
+/// Builds the harness. A signal while it starts lets the start finish and
+/// then shuts the harness down, so its temporary state is removed; a second
+/// signal ends the CLI at once.
+async fn start(options: &Options, interrupts: &mut Interrupts) -> Result<Harness> {
+    let building = build(options);
+    tokio::pin!(building);
+    tokio::select! {
+        biased;
+        harness = &mut building => return harness,
+        () = interrupts.next() => {},
+    }
+    let shutdown = async {
+        let harness = building.await?;
+        harness.shutdown().await
+    };
+    tokio::select! {
+        biased;
+        result = shutdown => result?,
+        () = interrupts.next() => {},
+    }
+    Err(Error::Invalid("interrupted".into()))
 }
 
 /// Stops the listener, if any, and then the harness.
@@ -393,16 +412,25 @@ fn print_event(event: &infx::Event) -> Result<()> {
     Ok(())
 }
 
-/// Ctrl-C and, on Unix, SIGTERM (on Windows, Ctrl-Break), listened for
-/// once for the whole run, so no signal falls between two listeners. A
-/// service manager's stop ends the CLI as Ctrl-C does, so the listener's
-/// token file is removed then too. SIGHUP keeps its own handling, so
-/// `nohup` still keeps the CLI running.
+/// Ctrl-C and, on Unix, SIGTERM (on Windows, Ctrl-Break and the console's
+/// close, logoff, and shutdown events), listened for once for the whole
+/// run, so no signal falls between two listeners. A service manager's stop
+/// or a closed console window ends the CLI as Ctrl-C does, so the
+/// listener's token file is removed then too. Windows ends the process a
+/// few seconds after a close event, so a slow shutdown can still be cut
+/// short there. SIGHUP keeps its own handling, so `nohup` still keeps the
+/// CLI running.
 struct Interrupts {
     #[cfg(windows)]
     ctrl_c: tokio::signal::windows::CtrlC,
     #[cfg(windows)]
     ctrl_break: tokio::signal::windows::CtrlBreak,
+    #[cfg(windows)]
+    ctrl_close: tokio::signal::windows::CtrlClose,
+    #[cfg(windows)]
+    ctrl_logoff: tokio::signal::windows::CtrlLogoff,
+    #[cfg(windows)]
+    ctrl_shutdown: tokio::signal::windows::CtrlShutdown,
     #[cfg(not(windows))]
     interrupt: tokio::signal::unix::Signal,
     #[cfg(not(windows))]
@@ -412,10 +440,13 @@ struct Interrupts {
 impl Interrupts {
     #[cfg(windows)]
     fn new() -> std::io::Result<Self> {
-        use tokio::signal::windows::{ctrl_break, ctrl_c};
+        use tokio::signal::windows::{ctrl_break, ctrl_c, ctrl_close, ctrl_logoff, ctrl_shutdown};
         Ok(Self {
             ctrl_c: ctrl_c()?,
             ctrl_break: ctrl_break()?,
+            ctrl_close: ctrl_close()?,
+            ctrl_logoff: ctrl_logoff()?,
+            ctrl_shutdown: ctrl_shutdown()?,
         })
     }
 
@@ -434,6 +465,9 @@ impl Interrupts {
         tokio::select! {
             _ = self.ctrl_c.recv() => {},
             _ = self.ctrl_break.recv() => {},
+            _ = self.ctrl_close.recv() => {},
+            _ = self.ctrl_logoff.recv() => {},
+            _ = self.ctrl_shutdown.recv() => {},
         }
         #[cfg(not(windows))]
         tokio::select! {
