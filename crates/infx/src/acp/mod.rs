@@ -33,6 +33,9 @@ use tokio::{
 const OUTPUT_QUEUE: usize = 128;
 /// Requests from one attachment that run at once.
 const MAX_REQUESTS: usize = 64;
+/// How long a peer's `session/cancel` waits for room in a busy engine.
+const CANCEL_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+const CANCEL_RETRY: std::time::Duration = std::time::Duration::from_millis(10);
 
 /// What ended an attachment's first phase.
 enum Ended {
@@ -64,6 +67,24 @@ impl Harness {
         R: AsyncRead + Unpin + Send,
         W: AsyncWrite + Unpin + Send,
     {
+        self.serve_acp_until(read, write, std::future::pending())
+            .await
+    }
+
+    /// Serves an attachment as [`serve_acp`](Self::serve_acp) does until
+    /// `stop` resolves, then cancels its requests and waits for them, so the
+    /// turns they hold are freed before this returns.
+    pub(crate) async fn serve_acp_until<R, W>(
+        &self,
+        read: R,
+        write: W,
+        stop: impl Future<Output = ()>,
+    ) -> Result<()>
+    where
+        R: AsyncRead + Unpin + Send,
+        W: AsyncWrite + Unpin + Send,
+    {
+        tokio::pin!(stop);
         let (output, outgoing) = mpsc::channel::<Value>(OUTPUT_QUEUE);
         let peer = Arc::new(Peer::new(output));
         let (finish, finishing) = watch::channel(false);
@@ -75,6 +96,7 @@ impl Harness {
             result = self.read_frames(read, &peer, &mut tasks) => Ended::Input(result),
             result = &mut writer => Ended::Output(result),
             _ = closed.wait_for(|done| *done) => Ended::Output(Ok(())),
+            () = &mut stop => Ended::Output(Ok(())),
         };
         let result = match ended {
             Ended::Input(Ok(())) => {
@@ -83,6 +105,7 @@ impl Harness {
                     result = &mut writer => result,
                     () = settle(&mut tasks, &finish) => unreachable!("settle never returns"),
                     _ = closed.wait_for(|done| *done) => Ok(()),
+                    () = &mut stop => Ok(()),
                 }
             }
             Ended::Input(result) | Ended::Output(result) => result,
@@ -143,12 +166,7 @@ impl Harness {
                     let call = Call { id, method, params };
                     self.answer(peer, tasks, &mut initialized, call).await?;
                 }
-                None if initialized => match self.notify(&method, params) {
-                    // A notification has no reply to carry the refusal; a
-                    // busy engine is no reason to drop the peer.
-                    Err(Error::Busy) => {}
-                    result => result?,
-                },
+                None if initialized => self.forward(&method, params).await?,
                 None => {}
             }
         }
@@ -195,6 +213,25 @@ impl Harness {
         // seconds, so a cancel cannot end the old turn in its place.
         let _ = frame_queued.await;
         Ok(())
+    }
+
+    /// Passes a peer's notification to fx. A notification has no reply to
+    /// carry a refusal, so a busy engine drops it rather than the peer. A
+    /// `session/cancel` instead waits up to `CANCEL_WAIT` for room, then
+    /// ends the attachment as busy: that cancels the peer's turns, and the
+    /// peer learns its cancel was not taken.
+    async fn forward(&self, method: &str, params: Value) -> Result<()> {
+        let cancel = method == "session/cancel";
+        let deadline = tokio::time::Instant::now() + CANCEL_WAIT;
+        loop {
+            match self.notify(method, params.clone()) {
+                Err(Error::Busy) if !cancel => return Ok(()),
+                Err(Error::Busy) if tokio::time::Instant::now() < deadline => {
+                    tokio::time::sleep(CANCEL_RETRY).await;
+                }
+                result => return result,
+            }
+        }
     }
 
     fn accept_initialize(&self, initialized: &mut bool, params: &Value) -> Result<Value> {

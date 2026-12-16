@@ -160,3 +160,58 @@ async fn a_prompt_dropped_after_fx_answered_it_frees_the_turn() {
     .await
     .expect("the second prompt waited for a turn that had already ended");
 }
+
+/// Stopping a listener cancels the turns its peers started and waits for
+/// them to let go of the session, so a prompt right after it is not refused
+/// as busy.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_listener_shutdown_frees_the_turns_its_peers_started() {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let model = support::Model::start(|n, _| {
+            if n == 0 {
+                support::tool("wait_for_host", json!({}))
+            } else {
+                support::text("resumed")
+            }
+        })
+        .await;
+        let root = tempfile::tempdir().unwrap();
+        let started = Arc::new(Notify::new());
+        let harness = Harness::builder(root.path())
+            .native_tools(false)
+            .model("openai/gpt-5")
+            .base_url(&model.url)
+            .api_key("fixture-key")
+            .tool(BlockingTool {
+                started: started.clone(),
+                dropped: Arc::new(AtomicBool::new(false)),
+            })
+            .build()
+            .await
+            .unwrap();
+        let session = harness.session().await.unwrap();
+        let listener = harness
+            .listen("127.0.0.1:0".parse().unwrap())
+            .await
+            .unwrap();
+        let mut client = support::acp::Client::connect(&listener).await;
+        client.initialize().await;
+        client
+            .send(
+                json!({"jsonrpc":"2.0","id":2,"method":"session/prompt","params":{
+                    "sessionId":session.id(),
+                    "prompt":[{"type":"text","text":"Wait for the host"}]
+                }}),
+            )
+            .await;
+        started.notified().await;
+        listener.shutdown().await.unwrap();
+        assert_eq!(
+            session.prompt("Continue").await.unwrap().stop_reason,
+            "end_turn"
+        );
+        harness.shutdown().await.unwrap();
+    })
+    .await
+    .expect("the prompt after the listener stopped timed out");
+}

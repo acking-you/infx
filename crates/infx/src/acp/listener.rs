@@ -65,6 +65,7 @@ impl Harness {
             harness: self.clone(),
             token: token.clone(),
             connections: JoinSet::new(),
+            detach: watch::channel(false).0,
             held: JoinSet::new(),
             by_age: VecDeque::new(),
         };
@@ -95,6 +96,9 @@ struct Acceptor {
     harness: Harness,
     token: Arc<str>,
     connections: JoinSet<Result<()>>,
+    /// Set once the listener stops, so each attachment cancels its requests
+    /// and waits for them before it ends.
+    detach: watch::Sender<bool>,
     /// Connections not served yet; an authenticated one comes back to be
     /// served.
     held: JoinSet<Option<Authenticated>>,
@@ -104,7 +108,7 @@ struct Acceptor {
 }
 impl Acceptor {
     /// Runs until the listener is stopped or the harness closes, then
-    /// detaches every connection.
+    /// detaches every connection and waits for its requests to end.
     async fn run(
         mut self,
         listener: TcpListener,
@@ -139,7 +143,7 @@ impl Acceptor {
             }
         }
         self.held.abort_all();
-        self.connections.abort_all();
+        self.detach.send_replace(true);
         while self.held.join_next().await.is_some() {}
         while self.connections.join_next().await.is_some() {}
         Ok(())
@@ -164,8 +168,13 @@ impl Acceptor {
             return;
         }
         let harness = self.harness.clone();
-        self.connections
-            .spawn(async move { harness.serve_acp(read, write).await });
+        let mut detach = self.detach.subscribe();
+        self.connections.spawn(async move {
+            let stop = async move {
+                let _ = detach.wait_for(|stop| *stop).await;
+            };
+            harness.serve_acp_until(read, write, stop).await
+        });
     }
 
     /// Runs `task` for a connection not served yet, one waiting for its
@@ -253,6 +262,9 @@ impl Listener {
             _ => Ok(()),
         }
     }
+    /// Stops accepting and ends every attachment. Their requests are
+    /// cancelled and have ended when this returns, so a turn a peer started
+    /// no longer holds the session.
     pub async fn shutdown(mut self) -> Result<()> {
         if let Some(stop) = self.stop.take() {
             let _ = stop.send(());

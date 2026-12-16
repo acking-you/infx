@@ -77,7 +77,9 @@ async fn private_host_tool_method_disconnects_only_the_requesting_peer() {
 }
 
 /// A token line after the handshake stays with INFX: a request is refused
-/// and the peer stays attached, and fx never sees the token.
+/// and the peer stays attached. The notification form takes the same branch
+/// before anything is passed to fx; this test sees only that it does not
+/// end the attachment.
 #[tokio::test]
 async fn a_token_line_after_the_handshake_is_refused_here() {
     tokio::time::timeout(Duration::from_secs(10), async {
