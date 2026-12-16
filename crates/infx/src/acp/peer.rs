@@ -39,10 +39,11 @@ impl Peer {
     }
 
     /// Hands a reply from the peer to the request waiting for it. A reply
-    /// nobody waits for any more is dropped.
-    pub(super) fn resolve(&self, id: Option<Value>, message: &mut Value) -> Result<()> {
+    /// nobody waits for, such as one with a null ID that a peer sends for a
+    /// frame it could not read, is dropped.
+    pub(super) fn resolve(&self, id: Option<Value>, message: &mut Value) {
         let Some(id) = id.and_then(|value| value.as_u64()) else {
-            return Err(Error::Invalid("invalid ACP message".into()));
+            return;
         };
         let waiting = self
             .replies
@@ -52,15 +53,14 @@ impl Peer {
             .and_then(|replies| replies.remove(&id));
         if let Some(waiting) = waiting {
             let result = if message.get("error").is_some() {
-                Err(Error::Rpc(serde_json::from_value::<RpcError>(
-                    message["error"].take(),
-                )?))
+                serde_json::from_value::<RpcError>(message["error"].take())
+                    .map_err(|_| Error::Invalid("the peer's error reply is malformed".into()))
+                    .and_then(|error| Err(Error::Rpc(error)))
             } else {
                 Ok(message["result"].take())
             };
             let _ = waiting.send(result);
         }
-        Ok(())
     }
 
     /// The peer sends nothing more: requests waiting for its reply fail
@@ -95,9 +95,21 @@ struct ReplyGuard<'a> {
     id: u64,
 }
 impl Drop for ReplyGuard<'_> {
+    /// A request dropped before the peer replied, because fx gave up on it
+    /// or the turn ended, is cancelled at the peer too, so a permission
+    /// dialog does not stay open for nothing.
     fn drop(&mut self) {
-        if let Some(replies) = self.peer.replies.lock().unwrap().as_mut() {
-            replies.remove(&self.id);
+        let abandoned = self
+            .peer
+            .replies
+            .lock()
+            .unwrap()
+            .as_mut()
+            .is_some_and(|replies| replies.remove(&self.id).is_some());
+        if abandoned {
+            let cancel =
+                json!({"jsonrpc":"2.0","method":"$/cancel_request","params":{"requestId":self.id}});
+            let _ = self.peer.output.try_send(cancel);
         }
     }
 }

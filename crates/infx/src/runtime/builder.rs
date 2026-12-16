@@ -192,6 +192,7 @@ fn start(
         active: Mutex::new(None),
         turn_changed,
         waiting: Mutex::new(HashMap::new()),
+        callbacks: Mutex::new(HashMap::new()),
         cancelled: Notify::new(),
         queued,
         initialized: Mutex::new(Value::Null),

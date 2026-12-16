@@ -367,3 +367,115 @@ async fn permission_prompt(client: &mut Client) {
         }
     }
 }
+
+/// A peer's `$/cancel_request` names the peer's own request ID, which the
+/// harness translates to the ID fx knows the prompt by.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_peers_cancel_request_ends_its_own_prompt() {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let model = support::Model::start(|n, _| {
+            if n == 0 {
+                support::tool("pause_for_cancel", json!({}))
+            } else {
+                support::text("resumed")
+            }
+        })
+        .await;
+        let started = std::sync::Arc::new(tokio::sync::Notify::new());
+        let root = tempfile::tempdir().unwrap();
+        let harness = Harness::builder(root.path())
+            .native_tools(false)
+            .tool(PausedTool(started.clone()))
+            .model("openai/gpt-5")
+            .base_url(&model.url)
+            .api_key("fixture-key")
+            .build()
+            .await
+            .unwrap();
+        let session = harness.session().await.unwrap();
+        let listener = harness
+            .listen("127.0.0.1:0".parse().unwrap())
+            .await
+            .unwrap();
+        let mut client = Client::connect(&listener).await;
+        client.initialize().await;
+        client.send(json!({"jsonrpc":"2.0","id":20,"method":"session/prompt","params":{
+            "sessionId":session.id(),"prompt":[{"type":"text","text":"Call pause_for_cancel"}]
+        }})).await;
+        started.notified().await;
+        // An ID the peer never used is dropped rather than passed on.
+        client
+            .send(json!({"jsonrpc":"2.0","method":"$/cancel_request","params":{"requestId":2}}))
+            .await;
+        client
+            .send(json!({"jsonrpc":"2.0","method":"$/cancel_request","params":{"requestId":20}}))
+            .await;
+        let reply = client.reply(json!(20)).await;
+        assert!(
+            reply["result"]["stopReason"] == "cancelled" || reply["error"]["code"] == -32800,
+            "{reply}"
+        );
+        assert_eq!(session.ask("Continue").await.unwrap().text, "resumed");
+        listener.shutdown().await.unwrap();
+        harness.shutdown().await.unwrap();
+    })
+    .await
+    .expect("a peer's cancel request did not end its prompt");
+}
+
+/// A permission prompt that the turn no longer waits for is cancelled at
+/// the peer under the ID the peer saw, so its dialog can close. fx's own
+/// cancel notice, under fx's ID, reaches no peer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_permission_prompt_given_up_on_is_cancelled_at_the_peer() {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let model = support::Model::start(|n, _| {
+            if n == 0 { support::tool("approved_action", json!({})) }
+            else { support::text("turn ended") }
+        }).await;
+        let root = tempfile::tempdir().unwrap();
+        let harness = Harness::builder(root.path()).native_tools(false).tool(ApprovedTool)
+            .env("FX_PERMISSION_MODE", "ask").model("openai/gpt-5")
+            .base_url(&model.url).api_key("fixture-key").build().await.unwrap();
+        let session = harness.session().await.unwrap();
+        let listener = harness.listen("127.0.0.1:0".parse().unwrap()).await.unwrap();
+        let mut observer = Client::connect(&listener).await;
+        observer.initialize().await;
+        let mut client = Client::connect(&listener).await;
+        client.initialize().await;
+        client.send(json!({"jsonrpc":"2.0","id":20,"method":"session/prompt","params":{
+            "sessionId":session.id(),"prompt":[{"type":"text","text":"Perform approved_action"}]
+        }})).await;
+        let asked = loop {
+            let mut line = String::new();
+            assert!(client.read.read_line(&mut line).await.unwrap() > 0);
+            let message: Value = serde_json::from_str(&line).unwrap();
+            if message["method"] == "session/request_permission" {
+                break message["id"].clone();
+            }
+        };
+        client.send(json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":session.id()}})).await;
+        let (mut cancelled, mut replied) = (false, false);
+        while !(cancelled && replied) {
+            let mut line = String::new();
+            assert!(client.read.read_line(&mut line).await.unwrap() > 0);
+            let message: Value = serde_json::from_str(&line).unwrap();
+            if message["method"] == "$/cancel_request" {
+                assert_eq!(message["params"]["requestId"], asked, "{message}");
+                cancelled = true;
+            } else if message["id"] == 20 {
+                replied = true;
+            }
+        }
+        observer.send(json!({"jsonrpc":"2.0","id":30,"method":"fx/turn/status","params":{"sessionId":session.id()}})).await;
+        loop {
+            let mut line = String::new();
+            assert!(observer.read.read_line(&mut line).await.unwrap() > 0);
+            let message: Value = serde_json::from_str(&line).unwrap();
+            assert_ne!(message["method"], "$/cancel_request", "{message}");
+            if message["id"] == 30 { break; }
+        }
+        listener.shutdown().await.unwrap();
+        harness.shutdown().await.unwrap();
+    }).await.expect("the peer's permission prompt was never cancelled");
+}

@@ -22,11 +22,11 @@ use crate::{Error, Harness, Result};
 use frames::{read_frame, write_frames};
 use peer::Peer;
 use serde_json::{Value, json};
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 use tokio::{
     io::{AsyncRead, AsyncWrite, BufReader},
     sync::{mpsc, oneshot, watch},
-    task::JoinSet,
+    task::{self, JoinSet},
 };
 
 /// Frames queued for one attachment's writer.
@@ -36,6 +36,32 @@ const MAX_REQUESTS: usize = 64;
 /// How long a peer's `session/cancel` waits for room in a busy engine.
 const CANCEL_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 const CANCEL_RETRY: std::time::Duration = std::time::Duration::from_millis(10);
+
+/// The peer's requests that fx has, by the peer's ID, with the ID fx knows
+/// each by, so a peer's `$/cancel_request` names the right request.
+#[derive(Default)]
+struct Running {
+    by_peer: HashMap<String, (task::Id, u64)>,
+    by_task: HashMap<task::Id, String>,
+}
+impl Running {
+    fn add(&mut self, peer_id: &Value, task: task::Id, id: u64) {
+        let key = peer_id.to_string();
+        if let Some((old, _)) = self.by_peer.insert(key.clone(), (task, id)) {
+            self.by_task.remove(&old);
+        }
+        self.by_task.insert(task, key);
+    }
+    fn ended(&mut self, task: task::Id) {
+        if let Some(key) = self.by_task.remove(&task) {
+            self.by_peer.remove(&key);
+        }
+    }
+    /// The ID fx knows the peer's request `peer_id` by, while it runs.
+    fn engine_id(&self, peer_id: &Value) -> Option<u64> {
+        self.by_peer.get(&peer_id.to_string()).map(|(_, id)| *id)
+    }
+}
 
 /// What ended an attachment's first phase.
 enum Ended {
@@ -122,6 +148,10 @@ impl Harness {
         }
     }
 
+    /// Serves ACP on this process's stdin and stdout, as
+    /// [`serve_acp`](Self::serve_acp) does. A blocked read of stdin cannot be
+    /// cancelled, so a program that calls this should exit once it returns,
+    /// rather than wait for its runtime to shut down.
     pub async fn serve_stdio(&self) -> Result<()> {
         self.serve_acp(tokio::io::stdin(), tokio::io::stdout())
             .await
@@ -137,14 +167,17 @@ impl Harness {
     ) -> Result<()> {
         let mut reader = BufReader::new(read);
         let mut initialized = false;
+        let mut running = Running::default();
         while let Some(mut message) = read_frame(&mut reader).await? {
-            while tasks.try_join_next().is_some() {}
+            while let Some(done) = tasks.try_join_next_with_id() {
+                running.ended(done.map_or_else(|error| error.id(), |(id, ())| id));
+            }
             if message["jsonrpc"] != "2.0" {
                 return Err(Error::Invalid("expected JSON-RPC 2.0".into()));
             }
             let id = message.get("id").cloned();
             let Some(method) = message["method"].as_str().map(str::to_owned) else {
-                peer.resolve(id, &mut message)?;
+                peer.resolve(id, &mut message);
                 continue;
             };
             if method.starts_with("_infx/") {
@@ -165,9 +198,10 @@ impl Harness {
             match id {
                 Some(id) => {
                     let call = Call { id, method, params };
-                    self.answer(peer, tasks, &mut initialized, call).await?;
+                    self.answer(peer, tasks, &mut running, &mut initialized, call)
+                        .await?;
                 }
-                None if initialized => self.forward(&method, params).await?,
+                None if initialized => self.forward(&method, params, &running).await?,
                 None => {}
             }
         }
@@ -180,6 +214,7 @@ impl Harness {
         &self,
         peer: &Arc<Peer>,
         tasks: &mut JoinSet<()>,
+        running: &mut Running,
         initialized: &mut bool,
         call: Call,
     ) -> Result<()> {
@@ -202,7 +237,8 @@ impl Harness {
         let harness = self.clone();
         let handler = peer.clone();
         let (queued, frame_queued) = oneshot::channel();
-        tasks.spawn(async move {
+        let peer_id = id.clone();
+        let task = tasks.spawn(async move {
             let result = harness
                 .request_from(&method, params, Some(handler.clone()), Some(queued))
                 .await;
@@ -212,7 +248,9 @@ impl Harness {
         // request's frame, as the peer sent them. A prompt sent while a
         // dropped turn is still ending in fx waits here for it, at most 30
         // seconds, so a cancel cannot end the old turn in its place.
-        let _ = frame_queued.await;
+        if let Ok(engine_id) = frame_queued.await {
+            running.add(&peer_id, task.id(), engine_id);
+        }
         Ok(())
     }
 
@@ -220,8 +258,16 @@ impl Harness {
     /// carry a refusal, so a busy engine drops it rather than the peer. A
     /// `session/cancel` instead waits up to `CANCEL_WAIT` for room, then
     /// ends the attachment as busy: that cancels the peer's turns, and the
-    /// peer learns its cancel was not taken.
-    async fn forward(&self, method: &str, params: Value) -> Result<()> {
+    /// peer learns its cancel was not taken. A `$/cancel_request` names the
+    /// peer's own request; it goes to fx under the ID fx knows that request
+    /// by, and is dropped when no such request of this peer still runs.
+    async fn forward(&self, method: &str, mut params: Value, running: &Running) -> Result<()> {
+        if method == "$/cancel_request" {
+            let Some(id) = running.engine_id(&params["requestId"]) else {
+                return Ok(());
+            };
+            params["requestId"] = id.into();
+        }
         let cancel = method == "session/cancel";
         let deadline = tokio::time::Instant::now() + CANCEL_WAIT;
         loop {

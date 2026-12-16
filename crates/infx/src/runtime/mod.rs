@@ -140,6 +140,9 @@ pub(crate) struct Inner {
     /// their session and whether a cancel for that session came meanwhile,
     /// while they waited for the turn slot or after.
     waiting: Mutex<HashMap<u64, Waiting>>,
+    /// fx's requests to the host that are being answered, by fx's ID as
+    /// JSON text, so fx's `$/cancel_request` can end the right one.
+    callbacks: Mutex<HashMap<String, oneshot::Sender<()>>>,
     /// Wakes the prompts in `waiting` when one of them is cancelled.
     cancelled: Notify,
     /// Frames in the writer's queue.
@@ -238,14 +241,15 @@ impl Harness {
         self.request_from(method, params, None, None).await
     }
 
-    /// `queued` is dropped once the request's frame is queued or the request
-    /// has failed, so a caller can keep later frames behind it.
+    /// `queued` gets the ID fx knows the request by once its frame is
+    /// queued, or is dropped when the request ends before that, so a caller
+    /// can keep later frames behind it.
     pub(crate) async fn request_from(
         &self,
         method: &str,
         params: Value,
         handler: Option<Arc<dyn ClientHandler>>,
-        queued: Option<oneshot::Sender<()>>,
+        queued: Option<oneshot::Sender<u64>>,
     ) -> Result<Value> {
         if *self.0.closed.borrow() {
             return Err(Error::Closed);
@@ -272,7 +276,10 @@ impl Harness {
         let (written, write_result) = oneshot::channel();
         let frame = json!({"jsonrpc":"2.0","id":id,"method":method,"params":params});
         let queued_frame = self.queue_request(id, &frame, written, guard.turn);
-        drop(queued);
+        // Tell the caller the ID fx knows the request by once it is queued.
+        if let (Ok(true), Some(queued)) = (&queued_frame, queued) {
+            let _ = queued.send(id);
+        }
         drop(listed);
         // fx never saw the request, so there is nothing to cancel; the
         // guard frees a prompt's turn slot.

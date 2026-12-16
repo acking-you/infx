@@ -68,13 +68,18 @@ pub(super) fn write_loop(
             continue;
         };
         let closed = matches!(&result, Err(error) if error.code == CLOSED);
+        // A frame nobody waits on, such as a reply to fx or a cancel, that
+        // fx refused for another reason would leave fx waiting for it with
+        // no one told. Close fx instead, so every waiter settles as closed.
+        let lost = result.is_err() && written.is_none();
         if let (Err(_), Some(id)) = (&result, prompt) {
             forget_unsent_prompt(&inner, id);
         }
         if let Some(written) = written {
             let _ = written.send(result.map_err(Error::from));
         }
-        if closed {
+        if closed || lost {
+            native.close();
             break;
         }
     }
@@ -180,6 +185,14 @@ fn dispatch(inner: &Arc<Inner>, mut message: Value, executor: &tokio::runtime::H
         let params = message["params"].take();
         if let Some(id) = message.get("id").cloned() {
             dispatch_request(inner, id, method, params, executor);
+        } else if method == "$/cancel_request" {
+            // fx gave up on one of its requests to the host. Its ID means
+            // nothing to anyone else, so end that request here instead of
+            // passing the notice on as an event.
+            let key = params["requestId"].to_string();
+            if let Some(cancel) = inner.callbacks.lock().unwrap().remove(&key) {
+                let _ = cancel.send(());
+            }
         } else {
             let sequence = inner.sequence.fetch_add(1, Ordering::Relaxed);
             let _ = inner.events.send(Event {
@@ -251,6 +264,9 @@ fn dispatch_request(
     };
     let weak = Arc::downgrade(inner);
     let mut closed = inner.closed.subscribe();
+    let key = id.to_string();
+    let (cancel, mut cancelled_by_fx) = oneshot::channel();
+    inner.callbacks.lock().unwrap().insert(key.clone(), cancel);
     let tool = params["name"]
         .as_str()
         .and_then(|name| inner.tools.get(name))
@@ -270,6 +286,9 @@ fn dispatch_request(
         let mut task = AbortTask(tokio::spawn(work));
         let result = tokio::select! {
             _ = closed.wait_for(|done| *done) => return,
+            // Dropping the work ends the host's side, such as a peer's
+            // permission prompt.
+            Ok(()) = &mut cancelled_by_fx => Err(cancelled()),
             // fx has given up on the turn's requests, so this answer is
             // only a guard against waiting on one forever.
             _ = turn_changed.wait_for(|current| *current != turn_id), if turn_id != 0 => Err(cancelled()),
@@ -279,7 +298,9 @@ fn dispatch_request(
                 Err(_) => Err(Error::Timeout),
             }
         };
+        drop(task);
         if let Some(inner) = weak.upgrade() {
+            inner.callbacks.lock().unwrap().remove(&key);
             if let Err(error) = send(&inner, &reply(id.clone(), result)) {
                 // An oversized host result must settle the native
                 // waiter instead of leaving the turn parked forever.
