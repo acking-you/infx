@@ -115,7 +115,6 @@ pub(crate) struct Inner {
     initialized: Mutex<Value>,
     workspace: PathBuf,
     home: PathBuf,
-    _temporary: Option<Arc<tempfile::TempDir>>,
 }
 impl Drop for Inner {
     fn drop(&mut self) {

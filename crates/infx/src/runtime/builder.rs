@@ -83,9 +83,10 @@ impl Builder {
         self
     }
     /// Lets commands the agent runs call its tools, built-in and application
-    /// tools alike, with `fxtool` (on Linux and macOS). Each call passes the
-    /// same permission checks as a direct call. Left unset, the `code_mode`
-    /// setting of the state directory decides, and it is on by default.
+    /// tools alike, with `fxtool` (on Linux, macOS, and Windows, where
+    /// commands run in Git Bash). Each call passes the same permission checks
+    /// as a direct call. Left unset, the `code_mode` setting of the state
+    /// directory decides, and it is on by default.
     pub fn code_mode(mut self, enabled: bool) -> Self {
         self.code_mode = Some(enabled);
         self
@@ -111,7 +112,7 @@ impl Builder {
             return Err(Error::Invalid("workspace must be a directory".into()));
         }
         let temporary = if self.state_dir.is_none() {
-            Some(Arc::new(tempfile::tempdir()?))
+            Some(tempfile::tempdir()?)
         } else {
             None
         };
@@ -142,7 +143,6 @@ impl Builder {
         let (events, _) = broadcast::channel(512);
         let (closed, _) = watch::channel(false);
         let (turn_changed, _) = watch::channel(0);
-        let reader_temporary = temporary.clone();
         // One thread writes every frame, in order. A write can wait while
         // fx's input queue is full, and that wait must never hold a lock,
         // stall a Tokio worker, or stop the reader that lets fx go on.
@@ -168,17 +168,13 @@ impl Builder {
             initialized: Mutex::new(Value::Null),
             workspace,
             home,
-            _temporary: temporary,
         });
         let weak = Arc::downgrade(&inner);
         let _ = writer_inner.set(weak.clone());
         let executor = tokio::runtime::Handle::current();
         std::thread::Builder::new()
             .name("infx-events".into())
-            .spawn(move || {
-                read_loop(native, weak, executor);
-                drop(reader_temporary);
-            })?;
+            .spawn(move || read_loop(native, weak, executor, temporary))?;
         let harness = Harness(inner);
         let mut initialized = harness.request("initialize", json!({"protocolVersion":1,"clientCapabilities":{},"clientInfo":{"name":"infx","version":env!("CARGO_PKG_VERSION")}})).await?;
         initialized["agentInfo"] =

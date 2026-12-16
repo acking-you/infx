@@ -33,7 +33,12 @@ async fn native_lifecycle_and_shared_control() {
             false
         );
         assert!(first.request("does/not/exist", json!({})).await.is_err());
+        let temporary = second.state_dir().to_path_buf();
+        assert!(temporary.is_dir());
         second.shutdown().await.unwrap();
+        // A host may exit as soon as shutdown returns, so the temporary
+        // state directory is already gone while the handle still lives.
+        assert!(!temporary.exists());
         first.shutdown().await.unwrap();
         assert!(first.list_sessions().await.is_err());
     })

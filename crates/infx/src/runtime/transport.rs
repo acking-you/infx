@@ -102,10 +102,15 @@ fn write_frame(
     }
 }
 
+/// Reads fx's frames until it closes. The reader owns a temporary state
+/// directory, if the harness has one, and removes it once fx has closed and
+/// before `closed` is set, so a host that exits as soon as `shutdown` returns
+/// does not leave the directory behind.
 pub(super) fn read_loop(
     native: Arc<infx_sys::Runtime>,
     weak: Weak<Inner>,
     executor: tokio::runtime::Handle,
+    temporary: Option<tempfile::TempDir>,
 ) {
     let mut buffer = [0; 8192];
     let mut frame = Vec::new();
@@ -137,6 +142,7 @@ pub(super) fn read_loop(
         }
     }
     native.close();
+    drop(temporary);
     if let Some(inner) = weak.upgrade() {
         inner.pending.lock().unwrap().clear();
         inner.closed.send_replace(true);
