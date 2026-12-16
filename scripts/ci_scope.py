@@ -32,8 +32,8 @@ The jobs, and the paths that need them (the first match wins):
   (bundled into infx-sys), the README the infx crate ships, LICENSE and the
   packaging scripts.
 
-docs/, AGENTS.md, .gitignore and the registry check (registry.yml) need
-nothing; any path not named here runs everything.
+docs/, AGENTS.md, .gitignore and the registry check's script
+(scripts/verify-registry.py) need nothing; any path not named here runs everything.
 
 Usage: python3 scripts/ci_scope.py  (in a GitHub Actions job)
        python3 scripts/ci_scope.py --self-test
