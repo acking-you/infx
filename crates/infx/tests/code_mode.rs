@@ -1,6 +1,6 @@
 //! Code mode: a command the agent runs calls the agent's tools, application
-//! tools included, through `fxtool`. The bridge runs on Linux and macOS.
-#![cfg(unix)]
+//! tools included, through `fxtool`. The bridge runs on Linux, macOS, and
+//! Windows, where fx runs commands in Git Bash.
 mod support;
 use infx::{
     Harness, Result, Value, json,

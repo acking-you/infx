@@ -30,6 +30,8 @@ $env:INFX_MODEL = 'your-provider-model-id'
 ```
 
 Examples disable built-in filesystem and shell tools with `native_tools(false)`.
+Without the shell tool, code mode (commands that call tools through `fxtool`)
+does not apply; the [main README](../../../README.md) describes it.
 Only `custom_tool` registers an application tool. All examples explicitly shut
 down their harness after success or a request failure. No example prints API keys.
 

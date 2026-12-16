@@ -379,8 +379,8 @@ requiring approval; the default SDK handler declines unresolved permission
 requests. Configure `ClientHandler` to integrate application approvals. Use
 `.native_tools(false)` to expose only application tools.
 
-Code mode is on by default on Linux and macOS: every command the agent runs
-with `exec_command` finds `fxtool` on its `PATH` and can call the agent's
+Code mode is on by default on Linux, macOS, and Windows: every command the
+agent runs with `exec_command` finds `fxtool` on its `PATH` and can call the agent's
 tools from bash, application tools included, for example
 `fxtool lookup_inventory '{"sku":"demo"}' | jq .count`. The result goes to the
 command's standard output, so a large result can go to a file or a filter
@@ -388,6 +388,10 @@ before the model reads it. Each call passes the same admission policy as a
 direct call. `fxtool list` and `fxtool help <tool>` describe the tools. Use
 `.code_mode(false)`, `Harness::code_mode(false)` or `infx --no-code-mode` to
 turn it off; left unset, the state directory's `code_mode` setting decides.
+Code mode needs `exec_command`, so it does not apply with `.native_tools(false)`.
+On Windows, fx runs commands in Git Bash, which rewrites arguments that look
+like paths; pass a tool's arguments on standard input there
+(`echo '{"sku":"demo"}' | fxtool lookup_inventory -`).
 
 Tools must validate their own arguments. A JSON schema describes model input
 but does not replace application validation. Cancelling a turn drops outstanding
