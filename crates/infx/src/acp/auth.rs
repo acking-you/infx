@@ -165,9 +165,11 @@ fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
     let mut tries = 0;
     loop {
         match std::fs::rename(from, to) {
+            // ERROR_SHARING_VIOLATION (32) is not mapped to an error kind.
             Err(error)
                 if cfg!(windows)
-                    && error.kind() == std::io::ErrorKind::PermissionDenied
+                    && (error.kind() == std::io::ErrorKind::PermissionDenied
+                        || error.raw_os_error() == Some(32))
                     && tries < 10 =>
             {
                 tries += 1;

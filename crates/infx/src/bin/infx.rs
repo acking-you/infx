@@ -73,7 +73,8 @@ async fn run() -> Result<()> {
 
 /// Builds the harness, or returns `None` when a signal came while it
 /// started. The start then finishes and the harness is shut down, so its
-/// temporary state is removed; a second signal ends the CLI at once.
+/// temporary state is removed; a second signal ends the CLI at once, with
+/// an error.
 async fn start(options: &Options, interrupts: &mut Interrupts) -> Result<Option<Harness>> {
     let building = build(options);
     tokio::pin!(building);
@@ -89,7 +90,7 @@ async fn start(options: &Options, interrupts: &mut Interrupts) -> Result<Option<
     tokio::select! {
         biased;
         result = shutdown => result?,
-        () = interrupts.next() => {},
+        () = interrupts.next() => return Err(Error::Invalid("interrupted during start".into())),
     }
     Ok(None)
 }
@@ -152,6 +153,13 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Parsed> {
             None => return Err(Error::Invalid("run requires a prompt".into())),
             Some(flag) if is_help(&flag) => return Ok(Parsed::Help),
             Some(flag) if flag == "--version" => return Ok(Parsed::Version),
+            Some(flag)
+                if TAKES_VALUE.contains(&flag.as_str()) || SWITCHES.contains(&flag.as_str()) =>
+            {
+                return Err(Error::Invalid(
+                    "run takes its prompt first: infx run <PROMPT> [OPTIONS]".into(),
+                ));
+            }
             Some(prompt) => Some(prompt),
         },
         _ => {
@@ -194,6 +202,9 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Parsed> {
     check(&options)?;
     Ok(Parsed::Run(Box::new(options)))
 }
+
+/// The options that take no value.
+const SWITCHES: &[&str] = &["--stdio", "--no-native-tools", "--no-code-mode"];
 
 /// The options that take a value, as [`set_option`] reads them.
 const TAKES_VALUE: &[&str] = &[
@@ -600,5 +611,7 @@ mod tests {
         assert!(message("acp stray").contains("unexpected argument stray"));
         assert!(message("acp --model").contains("--model requires a value"));
         assert!(message("run hi --token-file t").contains("require acp"));
+        assert!(message("run --model m hi").contains("prompt first"));
+        assert!(message("run --no-code-mode hi").contains("prompt first"));
     }
 }
