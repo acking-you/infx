@@ -36,9 +36,10 @@ impl Tool for Lookup {
 /// A harness builder whose fx keeps `fxtool` in one folder for the whole
 /// test process: this cache folder, or, where fx does not trust it, another
 /// folder of its own that no harness removes. fx's tool bridge is one per
-/// process and otherwise uses the `fxtool` under the home, the temporary
-/// state directory, of the harness that first started it, which goes when
-/// that harness shuts down.
+/// process. On Linux and macOS it otherwise uses the `fxtool` under the
+/// home, the temporary state directory, of the harness that first started
+/// it, which goes when that harness shuts down. On Windows each bridge keeps
+/// `fxtool` in its own folder, so the cache folder does not matter there.
 fn cached_builder(workspace: &std::path::Path) -> infx::Builder {
     Harness::builder(workspace).env(
         "XDG_CACHE_HOME",
