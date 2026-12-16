@@ -132,12 +132,34 @@ fn in_file(path: &Path, error: std::io::Error) -> Error {
     Error::Io(std::io::Error::new(error.kind(), message))
 }
 
+/// Writes the token to a new sibling file only the owner can read, then
+/// renames it over `path`, so a reader sees the old token or the whole new
+/// one, never an empty or partial file. The rename replaces a link at `path`
+/// rather than writing through it.
 fn write_private(path: &Path, token: &str) -> std::io::Result<()> {
-    use std::io::Write;
-    match std::fs::remove_file(path) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
-        _ => {}
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let (candidate, mut file) = loop {
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let candidate = path.with_file_name(format!(".{name}.{}.{n}.tmp", std::process::id()));
+        match create_private(&candidate) {
+            Ok(file) => break (candidate, file),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    };
+    let written = fill(&mut file, token).and_then(|()| {
+        drop(file);
+        std::fs::rename(&candidate, path)
+    });
+    if written.is_err() {
+        let _ = std::fs::remove_file(&candidate);
     }
+    written
+}
+
+fn create_private(path: &Path) -> std::io::Result<std::fs::File> {
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -145,11 +167,14 @@ fn write_private(path: &Path, token: &str) -> std::io::Result<()> {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    let mut file = options.open(path)?;
+    options.open(path)
+}
+
+fn fill(file: &mut std::fs::File, token: &str) -> std::io::Result<()> {
+    use std::io::Write;
     file.write_all(token.as_bytes())?;
     file.write_all(b"\n")?;
-    file.sync_all()?;
-    Ok(())
+    file.sync_all()
 }
 
 /// Reads a token written by [`write_token_file`], or by hand.
@@ -239,6 +264,19 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             let mode = std::fs::metadata(&path).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o600);
+        }
+        let names: Vec<_> = std::fs::read_dir(directory.path()).unwrap().collect();
+        assert_eq!(names.len(), 1, "the temporary file was left behind");
+        #[cfg(unix)]
+        {
+            let target = directory.path().join("target");
+            std::fs::write(&target, "kept").unwrap();
+            std::fs::remove_file(&path).unwrap();
+            std::os::unix::fs::symlink(&target, &path).unwrap();
+            write_token_file(&path, "linked").unwrap();
+            assert_eq!(std::fs::read_to_string(&target).unwrap(), "kept");
+            assert!(!std::fs::symlink_metadata(&path).unwrap().is_symlink());
+            std::fs::remove_file(&target).unwrap();
         }
         std::fs::write(&path, "\n").unwrap();
         assert!(read_token_file(&path).is_err());

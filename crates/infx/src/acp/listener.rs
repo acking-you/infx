@@ -245,7 +245,9 @@ impl Listener {
     /// Writes the token to a new file at `path` that only the current user
     /// can read (mode 0600 on Unix). On Windows the file takes the folder's
     /// permissions, so pick a folder that only the current user can read.
-    /// A file already at `path` is replaced. Pass the path to
+    /// A file or link already at `path` is replaced in one rename, so a
+    /// reader never sees a partial token and a link is not written
+    /// through. Pass the path to
     /// `infx acp --connect --token-file`, or read it with
     /// [`read_token_file`](super::read_token_file).
     pub fn write_token_file(&self, path: impl AsRef<Path>) -> Result<()> {
@@ -262,9 +264,10 @@ impl Listener {
             _ => Ok(()),
         }
     }
-    /// Stops accepting and ends every attachment. Their requests are
-    /// cancelled and have ended when this returns, so a turn a peer started
-    /// no longer holds the session.
+    /// Stops accepting and ends every attachment. Their requests have been
+    /// answered when this returns, and a turn a peer started has been told
+    /// to cancel. Such a turn may still be draining: a new prompt waits for
+    /// it to end (up to 30 seconds) rather than being refused.
     pub async fn shutdown(mut self) -> Result<()> {
         if let Some(stop) = self.stop.take() {
             let _ = stop.send(());
