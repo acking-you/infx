@@ -11,7 +11,9 @@ pub struct RpcError {
     pub data: Option<serde_json::Value>,
 }
 
+/// Errors from the harness. New variants may be added in a minor release.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum Error {
     /// The native engine failed to load, start, or take a frame.
     #[error(transparent)]
