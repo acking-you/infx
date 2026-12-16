@@ -1,6 +1,6 @@
 mod notebook;
 
-use infx::{Error, Event, Harness, Result, Session};
+use infx::{Error, Event, Harness, Result, Session, acp::Listener};
 use notebook::Notebook;
 use std::{
     io::{self, Write},
@@ -46,6 +46,28 @@ async fn ask(session: &Session, question: String) -> Result<()> {
     }
 }
 
+/// Opens the ACP listener that `INFX_LISTEN` names, if it is set, and writes
+/// its token to `acp-<PORT>.token` in the state directory.
+async fn listen(harness: &Harness) -> Result<Option<(Listener, PathBuf)>> {
+    let Ok(address) = std::env::var("INFX_LISTEN") else {
+        return Ok(None);
+    };
+    let address = address
+        .parse()
+        .map_err(|_| Error::Invalid("Invalid INFX_LISTEN address".into()))?;
+    let listener = harness.listen(address).await?;
+    // Listener clients send this token first. Hand it over privately.
+    let port = listener.local_addr().port();
+    let token_file = harness.state_dir().join(format!("acp-{port}.token"));
+    if let Err(error) = listener.write_token_file(&token_file) {
+        let _ = listener.shutdown().await;
+        return Err(error);
+    }
+    eprintln!("ACP listening on {}", listener.local_addr());
+    eprintln!("ACP token file: {}", token_file.display());
+    Ok(Some((listener, token_file)))
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
@@ -76,20 +98,14 @@ async fn main() -> Result<()> {
         };
         eprintln!("Session: {}", session.id());
         eprintln!("Native revision: {}", harness.native_revision());
-        let listener = match std::env::var("INFX_LISTEN") {
-            Ok(address) => {
-                let address = address
-                    .parse()
-                    .map_err(|_| Error::Invalid("Invalid INFX_LISTEN address".into()))?;
-                let listener = harness.listen(address).await?;
-                eprintln!("ACP listening on {}", listener.local_addr());
-                Some(listener)
-            }
-            Err(_) => None,
-        };
+        let listener = listen(&harness).await?;
         let result = ask(&session, args[1].clone()).await;
         let detach = match listener {
-            Some(listener) => listener.shutdown().await,
+            Some((listener, token_file)) => {
+                let removed = listener.remove_token_file(&token_file);
+                let detach = listener.shutdown().await;
+                detach.and(removed)
+            }
             None => Ok(()),
         };
         result.and(detach)

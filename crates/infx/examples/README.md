@@ -30,6 +30,8 @@ $env:INFX_MODEL = 'your-provider-model-id'
 ```
 
 Examples disable built-in filesystem and shell tools with `native_tools(false)`.
+Without the shell tool, code mode (commands that call tools through `fxtool`)
+does not apply; the [main README](../../../README.md) describes it.
 Only `custom_tool` registers an application tool. All examples explicitly shut
 down their harness after success or a request failure. No example prints API keys.
 
@@ -132,15 +134,18 @@ cargo run -p infx --example acp
 ```
 
 The example creates a session through Rust and prints its ID to stderr. Both
-stdin/stdout and the listener attach to that engine. A stdio-only ACP client
-can connect through `infx acp --connect 127.0.0.1:7788`. Each client must send
+stdin/stdout and the listener attach to that engine. It also prints
+`ACP token file: <PATH>`, the private file that holds the listener's token. A
+stdio-only ACP client can connect through
+`infx acp --connect 127.0.0.1:7788 --token-file <PATH>`. Each client must send
 ACP `initialize`, then it can use the printed session ID. Creating or loading
 another session changes the shared selection for every attachment.
 
 Stdout is reserved for newline-delimited JSON-RPC. Closing stdin detaches that
 client while the listener remains active. Ctrl-C shuts down both transports
-and the engine. The listener accepts loopback addresses only and is a trusted
-local control interface, without per-client authentication.
+and the engine. The listener accepts loopback addresses only, and every
+connection must first send the listener's token; see the
+[main README](../../../README.md) for the handshake.
 
 ## Run without model credentials
 

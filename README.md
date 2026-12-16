@@ -34,7 +34,7 @@ Add the crate to your application. No repository preparation or Zig installation
 
 ```toml
 [dependencies]
-infx = "0.1.0"
+infx = "0.2.0"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
@@ -125,13 +125,32 @@ applications do not need a protocol adapter.
 
 ## Status and requirements
 
-INFX 0.1.0 is the first release under this name. It contains the native
-runtime integration, Rust SDK, ACP transports, and runnable examples. The API is
-early and may change in future 0.x releases. Use `infx = "0.1.0"` in a Rust
-application, or install the CLI with `cargo install infx --locked`.
+INFX 0.2.0 links fx v0.0.23. It adds code mode and an ACP listener that
+requires a token, alongside the native runtime integration, Rust SDK, ACP
+transports, and runnable examples. The API is early and may change in future
+0.x releases. Use `infx = "0.2.0"` in a Rust application, or install the CLI
+with `cargo install infx --locked`.
+
+Upgrading from 0.1 breaks four things. A client that connects to an ACP
+listener must first send the listener's token (see
+[ACP and SDK share live state](#acp-and-sdk-share-live-state)), and
+`acp::bridge_stdio` takes that token as a second argument. `infx acp --connect`
+sends it from `--token-file` or `INFX_ACP_TOKEN`, and now refuses the harness
+options, such as `--stdio` or `--workspace`, which 0.1 ignored there; remove
+them from a client's command line. `infx::Error` gains a variant and is now
+`#[non_exhaustive]`, so a `match` on it needs a `_` arm.
+
+Some behaviors change as well. Commands the agent runs now get `fxtool` by
+default; turn code mode off with `Builder::code_mode(false)` or
+`infx --no-code-mode`. fx v0.0.23 saves new sessions in its v2 store
+(`.fx/sessions/v2/`); sessions saved by 0.1 are still listed and loaded. A
+prompt sent while another turn runs fails with the new `Error::TurnActive`
+rather than `Error::Busy`, which now means only that too many requests wait.
+fx's `$/cancel_request` for one of its requests to the host now ends that
+request's handler future instead of arriving as an `Event`.
 
 Default builds require Rust 1.85 or newer and the platform linker. They use
-precompiled static libraries from **fx v0.0.11**, selected by Cargo's target.
+precompiled static libraries from **fx v0.0.23**, selected by Cargo's target.
 No Zig compiler, fx executable, or build-time download script is needed by a
 packaged dependency. Cargo downloads and caches the platform crate along with
 ordinary dependencies; after dependencies are prepared, builds can run offline.
@@ -149,16 +168,17 @@ and checksums before linking. The release library is embedded in the final
 application; it is not loaded from a separately installed fx service.
 
 Source builds are an explicit option. They compile the submodule in a checkout,
-or the bundled source in a packaged crate. They use Zig **0.16.0**, automatically
+or the bundled source in a packaged crate. They use Zig **0.17.1**, automatically
 obtaining the pinned, checksum-verified compiler when it is not already
 available. Downloads and compiler files stay in Cargo's build output directory.
-Set `ZIG` to use an existing compiler, or `INFX_OFFLINE=1` to prohibit compiler
-downloads. Python 3 is used only for repository preparation and verification.
+Set `ZIG` to use an existing compiler, or `INFX_OFFLINE` (to any value, even
+`0`) to prohibit compiler downloads. Python 3 is used only for repository preparation and verification.
 
 On Windows, use PowerShell or a developer terminal, and use `python` in place
 of `python3` in the repository commands below. Git Bash is recommended for
 the native shell tools; fx also discovers installed PowerShell and cmd shells.
-The CLI accepts both Ctrl-C and Ctrl-Break for graceful shutdown.
+The CLI accepts both Ctrl-C and Ctrl-Break for graceful shutdown; a second
+one while it shuts down ends it at once.
 
 The SQLite comparison describes the product direction: explicit ownership, an
 embedded deployment model, and a small integration surface. It is not a claim
@@ -216,11 +236,15 @@ tool, streams cited answers, and restores conversations after a process restart.
 # async fn example(harness: infx::Harness) -> infx::Result<()> {
 let session = harness.session().await?;
 let listener = harness.listen("127.0.0.1:7788".parse().unwrap()).await?;
+// Clients prove access with the listener's token; hand it over privately.
+let token_file = harness.state_dir().join("acp-7788.token");
+listener.write_token_file(&token_file)?;
 
 // An ACP client can now control the session created by the SDK.
 let status = session.status().await?;
 println!("{status}");
 
+listener.remove_token_file(&token_file)?;
 listener.shutdown().await?; // Detach clients; keep the harness alive.
 harness.shutdown().await
 # }
@@ -230,12 +254,13 @@ harness.shutdown().await
 # ACP over stdin/stdout
 infx acp --stdio --workspace . --state-dir ./agent-state
 
-# A listener, or stdio and a listener attached to the same engine
+# A listener, or stdio and a listener attached to the same engine.
+# The listener writes its token to ./agent-state/acp-7788.token.
 infx acp --listen 127.0.0.1:7788 --workspace . --state-dir ./agent-state
 infx acp --stdio --listen 127.0.0.1:7788 --workspace . --state-dir ./agent-state
 
 # Connect a stdio-only ACP client to the existing listener
-infx acp --connect 127.0.0.1:7788
+infx acp --connect 127.0.0.1:7788 --token-file ./agent-state/acp-7788.token
 ```
 
 These installed-binary commands correspond to `cargo run --bin infx -- ...`
@@ -243,15 +268,49 @@ when developing from source. Diagnostics go to stderr; ACP stdout contains only
 protocol messages.
 
 The listener is INFX's loopback TCP transport for newline-delimited ACP
-JSON-RPC. It is a trusted local control interface and grants access to the
-entire harness. Public binds are rejected. Network framing is an INFX transport
-extension, not a claim that every ACP client supports TCP natively.
+JSON-RPC. It grants access to the entire harness, tool execution included, so
+every connection must first prove it holds the listener's token. Public binds
+are rejected. Network framing is an INFX transport extension, not a claim that
+every ACP client supports TCP natively.
+
+Each listener draws a new random token. `--listen` writes it to `--token-file`,
+by default `acp-<PORT>.token` in the state directory. On Unix only the current
+user can read it; on Windows it takes its folder's permissions, so keep that
+folder private. When the listener stops on Ctrl-C (or, on Unix, SIGTERM), it
+removes the file unless another listener has since written its own token
+there. `infx acp --connect` reads the token from `--token-file` or
+`INFX_ACP_TOKEN` and takes no other option, since the listener's harness has
+its own. A client that connects directly sends this line first, within 3
+seconds:
+
+```json
+{"jsonrpc":"2.0","method":"infx/authenticate","params":{"token":"<token>"}}
+```
+
+A wrong first line, or one longer than 1 KiB, gets one JSON-RPC error with a
+`null` ID before the connection closes; so does a client that authenticates
+while 32 connections are already served. `infx acp --connect` then exits with
+an error. A connection that does not finish its first line in time is closed
+without a reply. At most 64 connections at a time wait for their token or are
+being refused; past that, the one held longest is closed (a refusal for being
+busy counts from when it is refused), so idle connections cannot lock out a
+client that holds the token, though a local process that floods the port can.
+A failed accept, such as running out of file descriptors, does not stop the
+listener.
 
 Each attachment initializes independently and owns its request IDs. Replies
 return to their caller; public events are broadcast. Permission requests go to
 the client that started the turn, or the SDK's configured `ClientHandler`.
-Disconnecting cancels that client's outstanding prompts and preserves the
-engine, provider configuration, and saved session.
+When a client ends its input, as `echo ... | infx acp` does, INFX answers the
+requests it already sent, then closes; permission prompts to that client fail.
+A TCP client that exits ends its input the same way, so its turn runs until it
+finishes or a reply fails to send. A broken connection cancels that client's
+prompts. A frame that is not JSON-RPC 2.0, a request ID that is not a string
+or a signed 64-bit integer, or a private `_infx/` method ends that client's
+attachment and cancels its prompts.
+Either way the engine, provider setup, and saved session remain.
+`infx acp --connect` fails if the listener closes before its input ends or with
+requests unanswered.
 
 One harness has **one loaded session and one active root turn**. Creating or
 loading a session changes that shared selection for every attachment. Use
@@ -305,7 +364,9 @@ Other controls include `cancel_login`, `submit_login_code`, `provider_status`,
 `provider_usage`, `refresh_credentials`, and `logout`. Refresh activates the
 refreshed subscription provider. Logout removes its persisted credentials and
 clears the active binding when applicable. Configured BYOK credentials survive
-temporary provider switches.
+temporary provider switches. A pair saved by `configure_provider` also wins over
+the builder's `api_key` and `base_url` on later runs with the same state
+directory, until `logout(Provider::Gateway)` removes it.
 
 `import_cli_credentials` and `credential_import_status` expose fx's existing
 Codex/Grok CLI import flow. Imports use the instance profile and explicit
@@ -343,6 +404,28 @@ requiring approval; the default SDK handler declines unresolved permission
 requests. Configure `ClientHandler` to integrate application approvals. Use
 `.native_tools(false)` to expose only application tools.
 
+Code mode is on by default on Linux, macOS, and Windows: every command the
+agent runs with `exec_command` finds `fxtool` on its `PATH` and can call the agent's
+tools from bash, application tools included, for example
+`fxtool lookup_inventory '{"sku":"demo"}' | jq .count`. The result goes to the
+command's standard output, so a large result can go to a file or a filter
+before the model reads it. Each call passes the same admission policy as a
+direct call. `fxtool list` and `fxtool help <tool>` describe the tools. Use
+`.code_mode(false)`, `Harness::code_mode(false)` or `infx --no-code-mode` to
+turn it off; left unset, the state directory's `code_mode` setting decides.
+Code mode needs `exec_command`, so it does not apply with `.native_tools(false)`.
+On Windows, fx runs commands in Git Bash, which rewrites arguments that look
+like paths; pass a tool's arguments on standard input there
+(`echo '{"sku":"demo"}' | fxtool lookup_inventory -`). One process runs one fx
+tool bridge for all its harnesses, and on Linux and macOS the bridge normally
+uses the `fxtool` in the cache folder of the harness whose command first
+started it, for as long as that folder exists: `$XDG_CACHE_HOME/fx` when that
+is an absolute path, otherwise a folder in that harness's state directory. A
+process that runs several harnesses with
+temporary state directories should set `XDG_CACHE_HOME`, in its own
+environment or with `.env(...)`, so commands do not lose `fxtool` when the
+harness that started the bridge shuts down.
+
 Tools must validate their own arguments. A JSON schema describes model input
 but does not replace application validation. Cancelling a turn drops outstanding
 host futures. Host callbacks must not detach untracked work or block the Tokio
@@ -366,7 +449,10 @@ cargo build --no-default-features --features build-from-source
 
 The source feature takes precedence if Cargo feature unification also enables
 `prebuilt`; disable default features to avoid fetching the platform package.
-`INFX_FX_SOURCE` selects an explicit fx source checkout when source building.
+A source build checks that `vendor/fx` (or a package's bundled source) is the
+commit that `crates/infx-sys/native-release.json` pins. `INFX_FX_SOURCE`, an
+absolute path, selects any other fx source checkout, such as unreleased engine
+work.
 `INFX_FX_LIB_DIR` selects an explicit developer-owned static library directory;
 use `--no-default-features` with this override to avoid the prebuilt dependency.
 Its target and C ABI must match the SDK. A library built for another target or
@@ -383,7 +469,7 @@ CRT is not interchangeable, even when its exported C symbols have the same names
 | Compaction | `Session::compact` |
 | Model, reasoning effort, mode and session options | `Session::set_option/set_mode` |
 | Provider, BYOK, OAuth, usage | Provider methods above |
-| Tool projection | `bash_first`, `Builder::native_tools/tool` |
+| Tool projection | `bash_first`, `code_mode`, `Builder::native_tools/code_mode/tool` |
 | Unified Exec input, output observation, termination | `Session::write_stdin/kill_process` |
 | Native configuration overrides | `Builder::env/instructions` |
 | Remaining native ACP extensions | `Harness::request/notify` |
@@ -426,6 +512,15 @@ supported architectures, and on Windows x86_64 MSVC, without installing Zig or
 checking out fx. Every runner executes the same SDK integration tests and CLI
 workflow and runnable examples. Separate Linux and Windows jobs verify automatic compiler provisioning
 and source builds. Linux x86_64 and Windows check the minimum Rust version.
+Every push runs CI. On a branch other than `main` it runs only the jobs the
+change needs (`scripts/ci_scope.py`): a change under `docs/` runs nothing, a
+Rust change runs the native matrix and the package check, and the slower source
+builds run only when `vendor/fx`, `crates/infx-sys`, a crate's `Cargo.toml` or
+a script they use (`scripts/smoke-*.py`, `pin-zig.py`, `bundle-native.py`)
+changes. A push to `main`, a manual
+run and a change to CI or to `Cargo.toml`/`Cargo.lock` run everything. Changes
+are counted from the branch's last passing run; `main`'s tip or a pull
+request's base is used only if CI passed on that commit, else everything runs.
 The fx feature branch also runs its own Full CI and packaged C ABI smoke tests.
 
 Release preparation and package verification:

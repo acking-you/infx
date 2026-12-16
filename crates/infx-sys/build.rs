@@ -35,7 +35,9 @@ fn main() {
         PathBuf::from(path)
     } else if cfg!(feature = "build-from-source") {
         let manifest = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
-        let source = env::var_os("INFX_FX_SOURCE")
+        let custom_source = env::var_os("INFX_FX_SOURCE");
+        let source = custom_source
+            .clone()
             .map(PathBuf::from)
             .unwrap_or_else(|| {
                 let bundled = manifest.join("native");
@@ -48,7 +50,13 @@ fn main() {
             })
             .canonicalize()
             .expect("fx sources missing: run git submodule update --init --recursive");
-        for entry in ["src", "build.zig", "build.zig.zon"] {
+        for entry in [
+            "src",
+            "build.zig",
+            "build.zig.zon",
+            "build_test_env.zig",
+            "build_cold_blobs.zig",
+        ] {
             println!("cargo:rerun-if-changed={}", source.join(entry).display());
         }
         let revision_file = source.join("REVISION");
@@ -81,14 +89,28 @@ fn main() {
             revision.len() == 40 && revision.bytes().all(|byte| byte.is_ascii_hexdigit()),
             "invalid fx source revision"
         );
+        // The bundled source and the vendor checkout are the fx release the
+        // prebuilt libraries come from, by commit (uncommitted edits in the
+        // checkout are not seen); INFX_FX_SOURCE may be any fx.
+        if custom_source.is_none() {
+            let expected: serde_json::Value =
+                serde_json::from_str(include_str!("native-release.json"))
+                    .expect("pinned native release manifest");
+            assert_eq!(
+                expected["revision"].as_str(),
+                Some(revision.as_str()),
+                "fx source revision differs from native-release.json: run `git submodule update` \
+                 for the pinned fx, or set INFX_FX_SOURCE to an absolute fx path to build another"
+            );
+        }
         let zig = zig_compiler();
         let version = Command::new(&zig)
             .arg("version")
             .output()
-            .expect("Zig 0.16.0 is required; set ZIG to its executable");
+            .expect("Zig 0.17.1 is required; set ZIG to its executable");
         assert!(
-            version.status.success() && String::from_utf8_lossy(&version.stdout).trim() == "0.16.0",
-            "INFX requires Zig 0.16.0"
+            version.status.success() && String::from_utf8_lossy(&version.stdout).trim() == "0.17.1",
+            "INFX requires Zig 0.17.1"
         );
         let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
         let prefix = out.join("native");
@@ -122,6 +144,13 @@ fn main() {
             expected["revision"].as_str(),
             Some(revision.as_str()),
             "native release revision mismatch"
+        );
+        let digest = env::var(format!("{metadata}_LIBRARY_SHA256"))
+            .expect("native package did not provide its library checksum");
+        assert_eq!(
+            expected["targets"][&target]["library_sha256"].as_str(),
+            Some(digest.as_str()),
+            "native library checksum differs from native-release.json"
         );
         PathBuf::from(
             env::var_os(format!("{metadata}_LIB_DIR"))

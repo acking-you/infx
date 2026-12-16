@@ -33,7 +33,12 @@ async fn native_lifecycle_and_shared_control() {
             false
         );
         assert!(first.request("does/not/exist", json!({})).await.is_err());
+        let temporary = second.state_dir().to_path_buf();
+        assert!(temporary.is_dir());
         second.shutdown().await.unwrap();
+        // A host may exit as soon as shutdown returns, so the temporary
+        // state directory is already gone while the handle still lives.
+        assert!(!temporary.exists());
         first.shutdown().await.unwrap();
         assert!(first.list_sessions().await.is_err());
     })
@@ -87,6 +92,15 @@ async fn native_turn_streams_and_isolates_provider_credentials() {
             model_b.requests.lock().unwrap()[0]
                 .0
                 .contains("Bearer key-b")
+        );
+        let listed = a.list_sessions().await.unwrap();
+        assert!(
+            listed["sessions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|listed| listed["sessionId"] == session_a.id()),
+            "{listed}"
         );
         a.shutdown().await.unwrap();
         b.shutdown().await.unwrap();

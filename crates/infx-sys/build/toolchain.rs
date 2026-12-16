@@ -12,7 +12,7 @@ fn valid(path: &Path) -> bool {
     Command::new(path)
         .arg("version")
         .output()
-        .is_ok_and(|output| output.status.success() && output.stdout.trim_ascii() == b"0.16.0")
+        .is_ok_and(|output| output.status.success() && output.stdout.trim_ascii() == b"0.17.1")
 }
 
 pub fn resolve() -> PathBuf {
@@ -20,7 +20,7 @@ pub fn resolve() -> PathBuf {
         let path = PathBuf::from(path);
         assert!(
             valid(&path),
-            "ZIG must name a working Zig 0.16.0 executable"
+            "ZIG must name a working Zig 0.17.1 executable"
         );
         return path;
     }
@@ -35,6 +35,10 @@ pub fn resolve() -> PathBuf {
         .as_str()
         .expect("No automatic Zig distribution for this host; set ZIG");
     let checksum = toolchain["shasum"].as_str().expect("Zig checksum");
+    assert!(
+        !checksum.is_empty(),
+        "Zig 0.17.1 downloads are not pinned yet; run scripts/pin-zig.py or set ZIG"
+    );
     let filename = url.rsplit('/').next().unwrap();
     let directory = filename
         .trim_end_matches(".tar.xz")
@@ -58,12 +62,12 @@ pub fn resolve() -> PathBuf {
         env::var_os("INFX_OFFLINE").is_none(),
         "Zig is not cached and INFX_OFFLINE disables downloads; set ZIG or prepare the source build online first"
     );
-    println!("cargo:warning=Preparing Zig 0.16.0 for the explicit source build ({host})");
+    println!("cargo:warning=Preparing Zig 0.17.1 for the explicit source build ({host})");
     download(url, checksum, &cache)
-        .expect("download and verify Zig 0.16.0; set ZIG for an offline compiler");
+        .expect("download and verify Zig 0.17.1; set ZIG for an offline compiler");
     assert!(
         valid(&executable),
-        "Downloaded Zig 0.16.0 did not run on this host"
+        "Downloaded Zig 0.17.1 did not run on this host"
     );
     executable
 }

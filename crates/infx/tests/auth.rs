@@ -43,6 +43,7 @@ impl OAuthFixture {
             .native_tools(false)
             .env("FX_E2E_CHATGPT_ISSUER_URL", &self.url)
             .env("FX_E2E_CHATGPT_TOKEN_URL", format!("{}/token", self.url))
+            .env("FX_E2E_CHATGPT_REVOKE_URL", format!("{}/revoke", self.url))
             .env(
                 "FX_E2E_OPENAI_CODEX_MODELS_URL",
                 format!("{}/codex/models", self.url),
@@ -144,7 +145,7 @@ async fn device_codes_are_the_default_and_sdk_acp_share_authorization() {
             .listen("127.0.0.1:0".parse().unwrap())
             .await
             .unwrap();
-        let mut peer = Client::connect(listener.local_addr()).await;
+        let mut peer = Client::connect(&listener).await;
         peer.initialize().await;
         for provider in [Provider::Codex, Provider::Grok] {
             let mut started = if provider == Provider::Codex {
@@ -232,7 +233,7 @@ async fn device_request_does_not_block_acp_status_or_cancellation() {
             .listen("127.0.0.1:0".parse().unwrap())
             .await
             .unwrap();
-        let mut peer = Client::connect(listener.local_addr()).await;
+        let mut peer = Client::connect(&listener).await;
         peer.initialize().await;
         let started = peer
             .request(

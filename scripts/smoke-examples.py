@@ -125,6 +125,12 @@ async def request(write, read, number, method, params):
             return value["result"]
 
 
+async def authenticate(write, token_file):
+    token = Path(token_file).read_text().strip()
+    write.write((json.dumps({"jsonrpc": "2.0", "method": "infx/authenticate", "params": {"token": token}}) + "\n").encode())
+    await write.drain()
+
+
 async def acp(binary, root, environment):
     process = await asyncio.create_subprocess_exec(
         str(binary), cwd=root, env={**environment, "INFX_LISTEN": "127.0.0.1:0"},
@@ -132,14 +138,17 @@ async def acp(binary, root, environment):
         stderr=asyncio.subprocess.PIPE, limit=1024 * 1024, **process_options())
     try:
         address = (await asyncio.wait_for(process.stderr.readline(), 15)).decode().strip()
+        token_file = (await asyncio.wait_for(process.stderr.readline(), 15)).decode().strip()
         session = (await asyncio.wait_for(process.stderr.readline(), 15)).decode().strip()
         assert address.startswith("ACP listening on "), address
+        assert token_file.startswith("ACP token file: "), token_file
         assert session.startswith("SDK session: "), session
         session = session.removeprefix("SDK session: ")
         host, port = address.removeprefix("ACP listening on ").rsplit(":", 1)
         await request(process.stdin, process.stdout, 1, "initialize", {"protocolVersion": 1})
         read, write = await asyncio.wait_for(asyncio.open_connection(host, int(port)), 15)
         try:
+            await authenticate(write, token_file.removeprefix("ACP token file: "))
             await request(write, read, 1, "initialize", {"protocolVersion": 1})
             assert (await request(write, read, 2, "fx/turn/status", {"sessionId": session}))["sessionId"] == session
             assert (await request(process.stdin, process.stdout, 2, "fx/turn/status", {"sessionId": session}))["state"] == "idle"
@@ -152,6 +161,23 @@ async def acp(binary, root, environment):
         interrupt(process)
         assert await asyncio.wait_for(process.wait(), 15) == 0
         assert not await process.stderr.read()
+    finally:
+        if process.returncode is None:
+            process.kill()
+            await process.wait()
+
+
+async def acp_interrupt_with_open_input(binary, root, environment):
+    # Ctrl-C must end the example even while its stdin read is still blocked.
+    process = await asyncio.create_subprocess_exec(
+        str(binary), cwd=root, env={**environment, "INFX_LISTEN": "127.0.0.1:0"},
+        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE, **process_options())
+    try:
+        for _ in range(3):
+            assert (await asyncio.wait_for(process.stderr.readline(), 15)).strip()
+        interrupt(process)
+        assert await asyncio.wait_for(process.wait(), 15) == 0
     finally:
         if process.returncode is None:
             process.kill()
@@ -190,6 +216,7 @@ def examples(directory, root, environment, server):
             stdout, stderr = process.communicate(timeout=15)
             print("Stream cancellation diagnostics:", stdout, stderr, flush=True)
     asyncio.run(acp(binary("acp"), root, environment))
+    asyncio.run(acp_interrupt_with_open_input(binary("acp"), root, environment))
     print("Examples passed: answer, streaming, cancellation, Rust tool, provider, saved-session resume, shared SDK/ACP.")
 
 
@@ -206,7 +233,13 @@ def notebook(binary, root, environment, server):
     assert f"Session: {session}" in second.stderr, second.stderr
     assert "Read launch.md and summarize the launch." in json.dumps(server.requests[-1]["input"])
     assert "Maya" in second.stdout, second.stdout
-    assert (Path(environment["INFX_STATE_DIR"]) / ".fx/sessions" / session / "session.json").is_file()
+    assert (Path(environment["INFX_STATE_DIR"]) / ".fx/sessions/v2" / session / "log.jsonl").is_file()
+    listening = run(binary, [str(notes), "Who owns the launch?", session], root,
+                    {**environment, "INFX_LISTEN": "127.0.0.1:0"})
+    token_file = next(line.removeprefix("ACP token file: ") for line in listening.stderr.splitlines()
+                      if line.startswith("ACP token file: "))
+    assert Path(token_file).name.startswith("acp-") and token_file.endswith(".token"), token_file
+    assert not Path(token_file).exists(), "The notebook left its ACP token file behind"
     print(first.stdout.strip())
     print(first.stderr.strip())
     print("Notebook passed: Markdown input, native Rust tool round trip, streamed answer, process restart, saved conversation.")

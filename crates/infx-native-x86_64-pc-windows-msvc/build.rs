@@ -31,6 +31,7 @@ fn main() {
         "native checksum mismatch"
     );
     println!("cargo:lib_dir={}", directory.display());
+    println!("cargo:library_sha256={digest}");
     println!(
         "cargo:revision={}",
         manifest["revision"].as_str().expect("native revision")

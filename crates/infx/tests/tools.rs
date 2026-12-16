@@ -24,7 +24,7 @@ impl Tool for OversizedReply {
         }
     }
     fn execute(&self, _: ToolCall) -> BoxFuture<'_, Result<ToolOutput>> {
-        Box::pin(async { Ok(ToolOutput::text("x".repeat(1024 * 1024 + 1))) })
+        Box::pin(async { Ok(ToolOutput::text("x".repeat(8 * 1024 * 1024 + 1))) })
     }
 }
 impl Tool for Lookup {
@@ -190,4 +190,63 @@ async fn oversized_host_result_settles_the_turn_instead_of_hanging() {
     })
     .await
     .expect("oversized tool result hung the turn");
+}
+
+#[test]
+fn a_tool_call_is_answered_after_the_building_runtime_stops() {
+    let outer = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let count = Arc::new(AtomicUsize::new(0));
+    let model = outer.block_on(support::Model::start(|n, body| {
+        if n == 0 {
+            support::tool("lookup_inventory", json!({"sku":"demo"}))
+        } else {
+            assert!(
+                body["input"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|item| item["type"] == "function_call_output")
+            );
+            support::text("The lookup did not run.")
+        }
+    }));
+    let workspace = tempfile::tempdir().unwrap();
+    let building = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let harness = building
+        .block_on(
+            Harness::builder(workspace.path())
+                .native_tools(false)
+                .tool(Lookup(count.clone()))
+                .model("openai/gpt-5")
+                .base_url(&model.url)
+                .api_key("test-key")
+                .build(),
+        )
+        .unwrap();
+    // The tool would run on this runtime, which is now gone, so fx must
+    // still get an answer instead of waiting for one forever.
+    drop(building);
+    outer.block_on(async {
+        tokio::time::timeout(Duration::from_secs(30), async {
+            let answer = harness
+                .session()
+                .await
+                .unwrap()
+                .ask("Check inventory for demo")
+                .await
+                .unwrap();
+            assert_eq!(answer.text, "The lookup did not run.");
+            assert_eq!(count.load(Ordering::SeqCst), 0);
+            harness.shutdown().await.unwrap();
+        })
+        .await
+        .expect("the tool call was never answered");
+    });
 }
