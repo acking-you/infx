@@ -103,8 +103,10 @@ struct Active {
 
 /// How long a new prompt waits for a cancelled turn to end in fx.
 const DRAIN_WAIT: Duration = Duration::from_secs(30);
-/// Frames the writer may hold before a notification is refused as busy.
-/// Requests are bounded by `MAX_PENDING` and replies by fx's own limits.
+/// Frames the writer may hold before a request or notification is refused
+/// as busy. A request's pending slot frees when its caller gives up, while
+/// its frame stays queued until the writer reaches it, so `MAX_PENDING`
+/// alone does not bound the queue.
 const MAX_QUEUED: usize = 1024;
 /// A `session/cancel` gets room beyond `MAX_QUEUED`, so a busy queue does
 /// not keep a turn from being cancelled.
@@ -146,10 +148,11 @@ pub(crate) struct Inner {
     home: PathBuf,
 }
 impl Inner {
-    /// Cancels the prompts of `session_id` that wait for the turn slot.
-    fn cancel_waiting(&self, session_id: &str) {
+    /// Cancels the prompts of `session_id` that wait for the turn slot or
+    /// hold it but are not queued yet.
+    fn cancel_waiting(&self, waiting: &mut HashMap<u64, Waiting>, session_id: &str) {
         let mut found = false;
-        for waiting in self.waiting.lock().unwrap().values_mut() {
+        for waiting in waiting.values_mut() {
             if waiting.session_id == session_id {
                 waiting.cancelled = true;
                 found = true;
@@ -251,27 +254,35 @@ impl Harness {
             turn: false,
             complete: false,
         };
-        if method == "session/prompt" {
+        let listed = (method == "session/prompt").then(|| {
             let session_id = params["sessionId"].as_str().unwrap_or_default();
+            WaitingGuard::enter(&self.0, id, session_id)
+        });
+        if listed.is_some() {
             let handler = handler.unwrap_or_else(|| self.0.handler.clone());
-            if let Claim::Cancelled = self.claim_turn(id, session_id, handler).await? {
+            if let Claim::Cancelled = self.claim_turn(id, handler).await? {
                 // fx never saw it, so it ends as a cancelled turn would.
                 return Ok(json!({"stopReason":"cancelled"}));
             }
             guard.turn = true;
         }
         let (written, write_result) = oneshot::channel();
-        let queued_frame = queue(
-            &self.0,
-            &json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}),
-            Some(written),
-            guard.turn.then_some(id),
-        );
+        let frame = json!({"jsonrpc":"2.0","id":id,"method":method,"params":params});
+        let queued_frame = self.queue_request(id, &frame, written, guard.turn);
         drop(queued);
-        if let Err(error) = queued_frame {
-            // fx never saw the prompt, so there is nothing to cancel.
-            guard.complete = true;
-            return Err(error);
+        drop(listed);
+        // fx never saw the request, so there is nothing to cancel; the
+        // guard frees a prompt's turn slot.
+        match queued_frame {
+            Ok(true) => {}
+            Ok(false) => {
+                guard.complete = true;
+                return Ok(json!({"stopReason":"cancelled"}));
+            }
+            Err(error) => {
+                guard.complete = true;
+                return Err(error);
+            }
         }
         let reply = async {
             write_result.await.unwrap_or(Err(Error::Closed))?;
@@ -290,6 +301,29 @@ impl Harness {
         result
     }
 
+    /// Queues request `id`'s frame. A prompt (`turn`) cancelled after it
+    /// took the turn slot is not queued and gives `Ok(false)`.
+    fn queue_request(
+        &self,
+        id: u64,
+        frame: &Value,
+        written: oneshot::Sender<Result<()>>,
+        turn: bool,
+    ) -> Result<bool> {
+        // A cancel holds this lock while it marks waiting prompts and queues
+        // its frame, so it either cancels this prompt here or reaches fx
+        // after it.
+        let waiting = self.0.waiting.lock().unwrap();
+        if turn && waiting[&id].cancelled {
+            return Ok(false);
+        }
+        if self.0.queued.load(Ordering::Acquire) >= MAX_QUEUED {
+            return Err(Error::Busy);
+        }
+        queue(&self.0, frame, Some(written), turn.then_some(id))?;
+        Ok(true)
+    }
+
     /// Gives a new request its ID and the receiver of its reply.
     fn register(&self) -> Result<(u64, oneshot::Receiver<Result<Value>>)> {
         let id = self.0.next_id.fetch_add(1, Ordering::Relaxed);
@@ -302,18 +336,14 @@ impl Harness {
         Ok((id, rx))
     }
 
-    /// Takes the turn slot for prompt `id`. A prompt dropped just before is
-    /// still ending in fx, which refuses a new prompt until then, so this
-    /// waits up to `DRAIN_WAIT` for its reply; a turn that runs is `Busy`.
-    /// A cancel for the session while it waits cancels it: sent now, that
-    /// cancel would reach fx before this prompt and end the old turn.
-    async fn claim_turn(
-        &self,
-        id: u64,
-        session_id: &str,
-        handler: Arc<dyn ClientHandler>,
-    ) -> Result<Claim> {
-        let _waiting = WaitingGuard::enter(&self.0, id, session_id);
+    /// Takes the turn slot for prompt `id`, which the caller has listed in
+    /// `waiting`. A prompt dropped just before is still ending in fx, which
+    /// refuses a new prompt until then, so this waits up to `DRAIN_WAIT` for
+    /// its reply; a turn that runs is `Busy`. A cancel for the session while
+    /// it waits cancels it: sent now, that cancel would reach fx before this
+    /// prompt and end the old turn.
+    async fn claim_turn(&self, id: u64, handler: Arc<dyn ClientHandler>) -> Result<Claim> {
+        let session_id = self.0.waiting.lock().unwrap()[&id].session_id.clone();
         let mut changed = self.0.turn_changed.subscribe();
         let mut closed = self.0.closed.subscribe();
         let deadline = tokio::time::Instant::now() + DRAIN_WAIT;
@@ -332,7 +362,7 @@ impl Harness {
                     None => {
                         *active = Some(Active {
                             id,
-                            session_id: session_id.into(),
+                            session_id: session_id.clone(),
                             handler: handler.take().unwrap(),
                             draining: false,
                         });
@@ -363,10 +393,11 @@ impl Harness {
     /// `session/cancel` has more room than others.
     pub fn notify(&self, method: &str, params: Value) -> Result<()> {
         let cancel = method == "session/cancel";
-        if cancel {
-            if let Some(session_id) = params["sessionId"].as_str() {
-                self.0.cancel_waiting(session_id);
-            }
+        // A cancel holds this lock until its frame is queued, so a prompt of
+        // its session is either cancelled before fx sees it or queued first.
+        let mut waiting = cancel.then(|| self.0.waiting.lock().unwrap());
+        if let (Some(waiting), Some(session_id)) = (&mut waiting, params["sessionId"].as_str()) {
+            self.0.cancel_waiting(waiting, session_id);
         }
         if *self.0.closed.borrow() {
             return Err(Error::Closed);

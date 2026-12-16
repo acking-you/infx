@@ -62,10 +62,11 @@ pub(super) fn write_loop(
         // A request whose caller gave up (dropped it or timed out) before fx
         // took it is not sent, so it cannot take effect after its caller was
         // told it failed. A prompt always goes: its cancel follows it.
-        if prompt.is_none() && written.as_ref().is_some_and(|written| written.is_closed()) {
+        let abandoned =
+            || prompt.is_none() && written.as_ref().is_some_and(|written| written.is_closed());
+        let Some(result) = write_frame(&native, &frame, abandoned) else {
             continue;
-        }
-        let result = write_frame(&native, &frame);
+        };
         let closed = matches!(&result, Err(error) if error.code == CLOSED);
         if let (Err(_), Some(id)) = (&result, prompt) {
             forget_unsent_prompt(&inner, id);
@@ -89,19 +90,24 @@ const BACKPRESSURE: i32 = 4;
 /// Writes a whole frame. fx takes all of a write or none of it, so a frame
 /// it has no room for yet is written again once it has read some input.
 /// The writer thread waits as long as fx is open: nothing else would settle
-/// a reply or cancel that was dropped, and closing fx ends the wait.
+/// a reply or cancel that was dropped, and closing fx ends the wait. Gives
+/// `None`, without writing, once `abandoned` says the frame's caller gave up.
 fn write_frame(
     native: &infx_sys::Runtime,
     frame: &[u8],
-) -> std::result::Result<(), infx_sys::Error> {
+    abandoned: impl Fn() -> bool,
+) -> Option<std::result::Result<(), infx_sys::Error>> {
     let mut pause = Duration::from_millis(1);
     loop {
+        if abandoned() {
+            return None;
+        }
         match native.write(frame) {
             Err(error) if error.code == BACKPRESSURE => {
                 std::thread::sleep(pause);
                 pause = (pause * 2).min(Duration::from_millis(50));
             }
-            result => return result,
+            result => return Some(result),
         }
     }
 }
