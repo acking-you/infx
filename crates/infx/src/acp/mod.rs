@@ -130,7 +130,9 @@ impl Harness {
                 // A token line after the handshake, or on stdio, which has
                 // none, stays here: fx never sees the token.
                 if let Some(id) = id {
-                    let refused = Err(Error::Invalid("already authenticated".into()));
+                    let refused = Err(Error::Invalid(
+                        "authentication is handled by the transport".into(),
+                    ));
                     peer.send(response(id, refused)).await?;
                 }
                 continue;

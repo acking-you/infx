@@ -95,7 +95,7 @@ async fn a_token_line_after_the_handshake_is_refused_here() {
             .await;
         let refused = client.request(json!(2), "infx/authenticate", token).await;
         assert_eq!(
-            refused["error"]["message"], "already authenticated",
+            refused["error"]["message"], "authentication is handled by the transport",
             "{refused}"
         );
         let listed = client.request(json!(3), "session/list", json!({})).await;
