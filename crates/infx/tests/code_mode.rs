@@ -170,8 +170,8 @@ async fn turning_code_mode_off_on_a_running_harness_takes_fxtool_away() {
         .expect("code mode toggle turn timed out");
 }
 
-/// An application tool that answers after `delay`.
-struct SlowLookup(Duration);
+/// An application tool that answers once the test releases it.
+struct SlowLookup(Arc<tokio::sync::Notify>);
 impl Tool for SlowLookup {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
@@ -183,7 +183,7 @@ impl Tool for SlowLookup {
     }
     fn execute(&self, _: ToolCall) -> BoxFuture<'_, Result<ToolOutput>> {
         Box::pin(async move {
-            tokio::time::sleep(self.0).await;
+            self.0.notified().await;
             Ok(ToolOutput::text("inventory=7"))
         })
     }
@@ -215,8 +215,9 @@ async fn a_command_that_outlives_its_turn_gets_its_tool_answer() {
         })
         .await;
         let workspace = tempfile::tempdir().unwrap();
+        let release = Arc::new(tokio::sync::Notify::new());
         let harness = cached_builder(workspace.path())
-            .tool(SlowLookup(Duration::from_secs(3)))
+            .tool(SlowLookup(release.clone()))
             .model("openai/gpt-5")
             .base_url(&model.url)
             .api_key("test-key")
@@ -229,6 +230,8 @@ async fn a_command_that_outlives_its_turn_gets_its_tool_answer() {
             .await
             .unwrap();
         assert!(answer.text.contains("started"), "{}", answer.text);
+        // The turn has ended; only now does the tool answer.
+        release.notify_one();
         let output = workspace.path().join("lookup.txt");
         let mut seen = String::new();
         for _ in 0..200 {

@@ -147,9 +147,18 @@ async fn a_prompt_dropped_after_fx_answered_it_frees_the_turn() {
         let session = harness.session().await.unwrap();
         let mut first = Box::pin(session.prompt("first"));
         // Poll long enough to send the prompt, then stop polling while fx
-        // answers it, and drop the future with the answer unread.
+        // answers it, and drop the future with the answer unread. The model
+        // has been asked and fx is idle again once it has answered.
         let _ = tokio::time::timeout(Duration::from_millis(1), &mut first).await;
-        tokio::time::sleep(Duration::from_secs(2)).await;
+        loop {
+            let asked = !model.requests.lock().unwrap().is_empty();
+            if asked && session.status().await.unwrap()["state"] == "idle" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        // Let the reader take fx's answer before the drop.
+        tokio::time::sleep(Duration::from_millis(200)).await;
         drop(first);
         assert_eq!(
             session.prompt("second").await.unwrap().stop_reason,
