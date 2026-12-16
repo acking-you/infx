@@ -216,6 +216,12 @@ def notebook(binary, root, environment, server):
     assert "Read launch.md and summarize the launch." in json.dumps(server.requests[-1]["input"])
     assert "Maya" in second.stdout, second.stdout
     assert (Path(environment["INFX_STATE_DIR"]) / ".fx/sessions/v2" / session / "log.jsonl").is_file()
+    listening = run(binary, [str(notes), "Who owns the launch?", session], root,
+                    {**environment, "INFX_LISTEN": "127.0.0.1:0"})
+    token_file = next(line.removeprefix("ACP token file: ") for line in listening.stderr.splitlines()
+                      if line.startswith("ACP token file: "))
+    assert Path(token_file).name.startswith("acp-") and token_file.endswith(".token"), token_file
+    assert not Path(token_file).exists(), "The notebook left its ACP token file behind"
     print(first.stdout.strip())
     print(first.stderr.strip())
     print("Notebook passed: Markdown input, native Rust tool round trip, streamed answer, process restart, saved conversation.")

@@ -6,7 +6,7 @@ streams an answer with filename citations. Saved conversations survive process
 restarts. An optional ACP listener exposes the same session while a turn runs.
 
 This is an independent Cargo application. Its manifest uses
-`infx = "0.1.0"` from crates.io, with no path dependency, patch, fx executable,
+`infx = "0.2.0"` from crates.io, with no path dependency, patch, fx executable,
 or Git submodule. Copy this directory anywhere and run it with Rust 1.85 or
 newer and your platform's normal Rust linker. INFX's default dependency
 includes the matching precompiled native library; Zig is unnecessary.
@@ -47,8 +47,11 @@ cargo run -- notes "Compare the launch and support notes."
 ```
 
 While the turn runs, an ACP client can initialize and attach to the printed
-session ID through the listener. A stdio client can use
-`infx acp --connect 127.0.0.1:7788`. The listener closes when the answer finishes.
+session ID through the listener. The application also prints
+`ACP token file: <PATH>`, the private file that holds the listener's token;
+every connection must send that token first. A stdio client can use
+`infx acp --connect 127.0.0.1:7788 --token-file <PATH>`. The listener closes,
+and the token file is removed, when the answer finishes.
 It grants trusted local clients control of the same engine. Do not create a
 second session if you intend to observe the SDK's current session.
 
