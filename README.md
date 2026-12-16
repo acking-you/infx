@@ -405,10 +405,10 @@ like paths; pass a tool's arguments on standard input there
 tool bridge for all its harnesses, and on Linux and macOS the bridge normally
 uses the `fxtool` in the cache folder of the harness whose command started it:
 `$XDG_CACHE_HOME/fx` when that is an absolute path, otherwise a folder in that
-harness's state directory. A process that
-runs several harnesses with temporary state directories should set
-`XDG_CACHE_HOME`, in its own environment or with `.env(...)`, so commands do
-not lose `fxtool` when the harness that started the bridge shuts down.
+harness's state directory. A process that runs several harnesses with
+temporary state directories should set `XDG_CACHE_HOME`, in its own
+environment or with `.env(...)`, so commands do not lose `fxtool` when the
+harness that started the bridge shuts down.
 
 Tools must validate their own arguments. A JSON schema describes model input
 but does not replace application validation. Cancelling a turn drops outstanding
