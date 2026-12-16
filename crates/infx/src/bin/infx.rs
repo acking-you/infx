@@ -20,114 +20,23 @@ async fn main() {
 }
 
 async fn run() -> Result<()> {
-    let mut args = std::env::args().skip(1);
-    let command = args.next().unwrap_or_else(|| "--help".into());
-    if command == "--help" || command == "-h" {
-        print!("{HELP}");
-        return Ok(());
-    }
-    if command == "--version" {
-        println!(
-            "infx {} (fx {})",
-            env!("CARGO_PKG_VERSION"),
-            infx_sys::revision()
-        );
-        return Ok(());
-    }
-    if command != "acp" && command != "run" {
-        return Err(Error::Invalid(format!(
-            "unknown command {command}; use --help"
-        )));
-    }
-    let prompt = if command == "run" {
-        Some(
-            args.next()
-                .ok_or_else(|| Error::Invalid("run requires a prompt".into()))?,
-        )
-    } else {
-        None
-    };
-    let mut workspace = std::env::current_dir()?;
-    let mut state = None;
-    let mut model = None;
-    let mut provider = Provider::Gateway;
-    let mut url = None;
-    let mut api_key = None;
-    let mut native_tools = true;
-    let mut code_mode = None;
-    let mut stdio = false;
-    let mut listen: Option<SocketAddr> = None;
-    let mut connect: Option<SocketAddr> = None;
-    let mut token_file: Option<PathBuf> = None;
-    while let Some(flag) = args.next() {
-        if flag == "--help" {
+    let options = match parse(std::env::args().skip(1))? {
+        Parsed::Help => {
             print!("{HELP}");
             return Ok(());
         }
-        if flag == "--stdio" {
-            stdio = true;
-            continue;
+        Parsed::Version => {
+            println!(
+                "infx {} (fx {})",
+                env!("CARGO_PKG_VERSION"),
+                infx_sys::revision()
+            );
+            return Ok(());
         }
-        if flag == "--no-native-tools" {
-            native_tools = false;
-            continue;
-        }
-        if flag == "--no-code-mode" {
-            code_mode = Some(false);
-            continue;
-        }
-        let value = args
-            .next()
-            .ok_or_else(|| Error::Invalid(format!("{flag} requires a value")))?;
-        match flag.as_str() {
-            "--workspace" => workspace = PathBuf::from(value),
-            "--state-dir" => state = Some(PathBuf::from(value)),
-            "--model" => model = Some(value),
-            "--provider" => {
-                provider = match value.as_str() {
-                    "gateway" => Provider::Gateway,
-                    "codex" => Provider::Codex,
-                    "grok" => Provider::Grok,
-                    _ => {
-                        return Err(Error::Invalid(
-                            "provider must be gateway, codex, or grok".into(),
-                        ));
-                    }
-                }
-            }
-            "--base-url" => url = Some(value),
-            "--api-key-env" => {
-                api_key = Some(std::env::var(&value).map_err(|_| {
-                    Error::Invalid(format!(
-                        "environment variable {value} is unset or not UTF-8"
-                    ))
-                })?)
-            }
-            "--listen" => {
-                listen = Some(
-                    value
-                        .parse()
-                        .map_err(|_| Error::Invalid("invalid listener address".into()))?,
-                )
-            }
-            "--token-file" => token_file = Some(PathBuf::from(value)),
-            "--connect" => {
-                connect = Some(
-                    value
-                        .parse()
-                        .map_err(|_| Error::Invalid("invalid connection address".into()))?,
-                )
-            }
-            _ => return Err(Error::Invalid(format!("unknown option {flag}"))),
-        }
-    }
-    if let Some(address) = connect {
-        if command != "acp" || listen.is_some() {
-            return Err(Error::Invalid(
-                "--connect requires acp without --listen".into(),
-            ));
-        }
-        let token = match token_file {
+        Parsed::Run(options) => *options,
+    };
+    if let Some(address) = options.connect {
+        let token = match options.token_file {
             Some(path) => acp::read_token_file(path)?,
             None => std::env::var("INFX_ACP_TOKEN").map_err(|_| {
                 Error::Invalid("--connect requires --token-file or INFX_ACP_TOKEN".into())
@@ -135,40 +44,181 @@ async fn run() -> Result<()> {
         };
         return acp::bridge_stdio(address, token.trim()).await;
     }
-    if token_file.is_some() && listen.is_none() {
+    let harness = build(&options).await?;
+    let result = if let Some(prompt) = options.prompt {
+        prompt_once(&harness, prompt).await
+    } else {
+        serve(&harness, options.stdio, options.listen, options.token_file).await
+    };
+    let shutdown = harness.shutdown().await;
+    result.and(shutdown)
+}
+
+/// What the command line asks for.
+#[derive(Debug)]
+enum Parsed {
+    Help,
+    Version,
+    Run(Box<Options>),
+}
+
+/// The options of `infx acp` and `infx run`.
+#[derive(Debug)]
+struct Options {
+    /// The prompt of `infx run`; `None` for `infx acp`.
+    prompt: Option<String>,
+    workspace: Option<PathBuf>,
+    state: Option<PathBuf>,
+    model: Option<String>,
+    provider: Provider,
+    url: Option<String>,
+    /// The variable that holds the API key.
+    api_key_env: Option<String>,
+    native_tools: bool,
+    code_mode: Option<bool>,
+    stdio: bool,
+    listen: Option<SocketAddr>,
+    connect: Option<SocketAddr>,
+    token_file: Option<PathBuf>,
+}
+
+/// Reads the command line, without the program name. Reads no files and no
+/// environment.
+fn parse(mut args: impl Iterator<Item = String>) -> Result<Parsed> {
+    let command = args.next().unwrap_or_else(|| "--help".into());
+    let prompt = match command.as_str() {
+        "--help" | "-h" => return Ok(Parsed::Help),
+        "--version" => return Ok(Parsed::Version),
+        "acp" => None,
+        "run" => Some(
+            args.next()
+                .ok_or_else(|| Error::Invalid("run requires a prompt".into()))?,
+        ),
+        _ => {
+            return Err(Error::Invalid(format!(
+                "unknown command {command}; use --help"
+            )));
+        }
+    };
+    let mut options = Options {
+        prompt,
+        workspace: None,
+        state: None,
+        model: None,
+        provider: Provider::Gateway,
+        url: None,
+        api_key_env: None,
+        native_tools: true,
+        code_mode: None,
+        stdio: false,
+        listen: None,
+        connect: None,
+        token_file: None,
+    };
+    while let Some(flag) = args.next() {
+        match flag.as_str() {
+            "--help" => return Ok(Parsed::Help),
+            "--stdio" => options.stdio = true,
+            "--no-native-tools" => options.native_tools = false,
+            "--no-code-mode" => options.code_mode = Some(false),
+            _ => {
+                let value = args
+                    .next()
+                    .ok_or_else(|| Error::Invalid(format!("{flag} requires a value")))?;
+                set_option(&mut options, &flag, value)?;
+            }
+        }
+    }
+    check(&options)?;
+    Ok(Parsed::Run(Box::new(options)))
+}
+
+/// Sets the option `flag` takes a value for.
+fn set_option(options: &mut Options, flag: &str, value: String) -> Result<()> {
+    match flag {
+        "--workspace" => options.workspace = Some(PathBuf::from(value)),
+        "--state-dir" => options.state = Some(PathBuf::from(value)),
+        "--model" => options.model = Some(value),
+        "--provider" => options.provider = parse_provider(&value)?,
+        "--base-url" => options.url = Some(value),
+        "--api-key-env" => options.api_key_env = Some(value),
+        "--listen" => {
+            options.listen = Some(
+                value
+                    .parse()
+                    .map_err(|_| Error::Invalid("invalid listener address".into()))?,
+            )
+        }
+        "--token-file" => options.token_file = Some(PathBuf::from(value)),
+        "--connect" => {
+            options.connect = Some(
+                value
+                    .parse()
+                    .map_err(|_| Error::Invalid("invalid connection address".into()))?,
+            )
+        }
+        _ => return Err(Error::Invalid(format!("unknown option {flag}"))),
+    }
+    Ok(())
+}
+
+fn parse_provider(value: &str) -> Result<Provider> {
+    match value {
+        "gateway" => Ok(Provider::Gateway),
+        "codex" => Ok(Provider::Codex),
+        "grok" => Ok(Provider::Grok),
+        _ => Err(Error::Invalid(
+            "provider must be gateway, codex, or grok".into(),
+        )),
+    }
+}
+
+/// Refuses options that do not go together.
+fn check(options: &Options) -> Result<()> {
+    if options.connect.is_some() && (options.prompt.is_some() || options.listen.is_some()) {
+        return Err(Error::Invalid(
+            "--connect requires acp without --listen".into(),
+        ));
+    }
+    if options.connect.is_none() && options.token_file.is_some() && options.listen.is_none() {
         return Err(Error::Invalid(
             "--token-file requires --listen or --connect".into(),
         ));
     }
-    if command == "run" && (stdio || listen.is_some()) {
+    if options.prompt.is_some() && (options.stdio || options.listen.is_some()) {
         return Err(Error::Invalid("transport options require acp".into()));
     }
+    Ok(())
+}
+
+/// Builds the harness the options describe.
+async fn build(options: &Options) -> Result<Harness> {
+    let workspace = match &options.workspace {
+        Some(path) => path.clone(),
+        None => std::env::current_dir()?,
+    };
     let mut builder = Harness::builder(workspace)
-        .provider(provider)
-        .native_tools(native_tools);
-    if let Some(path) = state {
+        .provider(options.provider)
+        .native_tools(options.native_tools);
+    if let Some(path) = &options.state {
         builder = builder.state_dir(path);
     }
-    if let Some(enabled) = code_mode {
+    if let Some(enabled) = options.code_mode {
         builder = builder.code_mode(enabled);
     }
-    if let Some(model) = model {
+    if let Some(model) = &options.model {
         builder = builder.model(model);
     }
-    if let Some(url) = url {
+    if let Some(url) = &options.url {
         builder = builder.base_url(url);
     }
-    if let Some(key) = api_key {
+    if let Some(name) = &options.api_key_env {
+        let key = std::env::var(name).map_err(|_| {
+            Error::Invalid(format!("environment variable {name} is unset or not UTF-8"))
+        })?;
         builder = builder.api_key(key);
     }
-    let harness = builder.build().await?;
-    let result = if let Some(prompt) = prompt {
-        prompt_once(&harness, prompt).await
-    } else {
-        serve(&harness, stdio, listen, token_file).await
-    };
-    let shutdown = harness.shutdown().await;
-    result.and(shutdown)
+    builder.build().await
 }
 
 /// Serves ACP on stdio, a loopback listener, or both, until interrupted.
@@ -272,4 +322,70 @@ async fn interrupt() -> std::io::Result<()> {
     }
     #[cfg(not(windows))]
     tokio::signal::ctrl_c().await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse_line(line: &str) -> Result<Parsed> {
+        parse(line.split_whitespace().map(str::to_owned))
+    }
+
+    fn options(line: &str) -> Options {
+        match parse_line(line).unwrap() {
+            Parsed::Run(options) => *options,
+            other => panic!("{line}: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn help_and_version_need_no_options() {
+        assert!(matches!(parse_line("").unwrap(), Parsed::Help));
+        assert!(matches!(parse_line("-h").unwrap(), Parsed::Help));
+        assert!(matches!(
+            parse_line("acp --model x --help").unwrap(),
+            Parsed::Help
+        ));
+        assert!(matches!(parse_line("--version").unwrap(), Parsed::Version));
+    }
+
+    #[test]
+    fn options_take_their_values() {
+        let acp = options(
+            "acp --stdio --listen 127.0.0.1:0 --provider codex --no-code-mode --api-key-env KEY",
+        );
+        assert!(acp.prompt.is_none() && acp.stdio && acp.code_mode == Some(false));
+        assert_eq!(acp.listen.unwrap().port(), 0);
+        assert_eq!(acp.provider, Provider::Codex);
+        assert_eq!(acp.api_key_env.as_deref(), Some("KEY"));
+        let run = options("run hello --no-native-tools --state-dir s");
+        assert_eq!(run.prompt.as_deref(), Some("hello"));
+        assert!(!run.native_tools);
+        assert_eq!(run.state, Some(PathBuf::from("s")));
+        assert!(
+            options("acp --connect 127.0.0.1:9 --token-file t")
+                .connect
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn options_that_do_not_go_together_are_refused() {
+        for line in [
+            "serve",
+            "run",
+            "acp --model",
+            "acp --provider other",
+            "acp --listen nowhere",
+            "acp --frobnicate x",
+            "acp --connect 127.0.0.1:9 --listen 127.0.0.1:0",
+            "run hi --connect 127.0.0.1:9",
+            "acp --token-file t",
+            "run hi --stdio",
+            "run hi --listen 127.0.0.1:0",
+        ] {
+            assert!(parse_line(line).is_err(), "{line}");
+        }
+    }
 }
