@@ -6,12 +6,12 @@ use super::{
 };
 use crate::{
     Error, Result,
-    tool::{ClientHandler, DefaultHandler, Tool},
+    tool::{ClientHandler, DefaultHandler, Tool, ToolSpec},
 };
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, Weak, atomic::AtomicU64},
 };
 use tokio::sync::{broadcast, watch};
@@ -123,64 +123,90 @@ impl Builder {
         std::fs::create_dir_all(home)?;
         let home = home.canonicalize()?;
         let specs: Vec<_> = self.tools.iter().map(|tool| tool.spec()).collect();
+        let config = self.native_config(&home, &workspace, &specs)?;
+        let native = Arc::new(infx_sys::Runtime::new(&config)?);
         let tools = specs
             .iter()
             .zip(self.tools)
             .map(|(spec, tool)| (spec.name.clone(), tool))
             .collect();
+        let harness = start(native, tools, self.handler, workspace, home, temporary)?;
+        harness.initialize().await?;
+        Ok(harness)
+    }
+
+    /// The configuration fx starts with.
+    fn native_config(&self, home: &Path, workspace: &Path, specs: &[ToolSpec]) -> Result<Vec<u8>> {
         let mut config = json!({
             "home": home, "workspace_root": workspace, "model": self.model,
             "provider": self.provider, "api_key": self.api_key, "responses_base_url": self.base_url,
             "instructions": self.instructions, "native_tools": self.native_tools, "tools": specs,
-            "environment": self.environment.into_iter().map(|(key,value)| json!({"key":key,"value":value})).collect::<Vec<_>>()
+            "environment": self.environment.iter().map(|(key,value)| json!({"key":key,"value":value})).collect::<Vec<_>>()
         });
         // Sent only when set: a native library without code mode rejects the key.
         if let Some(enabled) = self.code_mode {
             config["code_mode"] = json!(enabled);
         }
-        let config = serde_json::to_vec(&config)?;
-        let native = Arc::new(infx_sys::Runtime::new(&config)?);
-        let (events, _) = broadcast::channel(512);
-        let (closed, _) = watch::channel(false);
-        let (turn_changed, _) = watch::channel(0);
-        // One thread writes every frame, in order. A write can wait while
-        // fx's input queue is full, and that wait must never hold a lock,
-        // stall a Tokio worker, or stop the reader that lets fx go on.
-        let (writer, outgoing) = std::sync::mpsc::channel();
-        let writer_native = native.clone();
-        let writer_inner = Arc::new(std::sync::OnceLock::<Weak<Inner>>::new());
-        let writer_link = writer_inner.clone();
-        std::thread::Builder::new()
-            .name("infx-writer".into())
-            .spawn(move || write_loop(writer_native, outgoing, writer_link))?;
-        let inner = Arc::new(Inner {
-            native: native.clone(),
-            writer,
-            pending: Mutex::new(HashMap::new()),
-            next_id: AtomicU64::new(1),
-            sequence: AtomicU64::new(1),
-            events,
-            closed,
-            tools,
-            handler: self.handler,
-            active: Mutex::new(None),
-            turn_changed,
-            initialized: Mutex::new(Value::Null),
-            workspace,
-            home,
-        });
-        let weak = Arc::downgrade(&inner);
-        let _ = writer_inner.set(weak.clone());
-        let executor = tokio::runtime::Handle::current();
-        std::thread::Builder::new()
-            .name("infx-events".into())
-            .spawn(move || read_loop(native, weak, executor, temporary))?;
-        let harness = Harness(inner);
-        let mut initialized = harness.request("initialize", json!({"protocolVersion":1,"clientCapabilities":{},"clientInfo":{"name":"infx","version":env!("CARGO_PKG_VERSION")}})).await?;
+        Ok(serde_json::to_vec(&config)?)
+    }
+}
+
+/// Starts the writer and reader threads around a new native engine. The
+/// reader owns `temporary` and removes it once fx has closed.
+fn start(
+    native: Arc<infx_sys::Runtime>,
+    tools: HashMap<String, Arc<dyn Tool>>,
+    handler: Arc<dyn ClientHandler>,
+    workspace: PathBuf,
+    home: PathBuf,
+    temporary: Option<tempfile::TempDir>,
+) -> Result<Harness> {
+    let (events, _) = broadcast::channel(512);
+    let (closed, _) = watch::channel(false);
+    let (turn_changed, _) = watch::channel(0);
+    // One thread writes every frame, in order. A write can wait while
+    // fx's input queue is full, and that wait must never hold a lock,
+    // stall a Tokio worker, or stop the reader that lets fx go on.
+    let (writer, outgoing) = std::sync::mpsc::channel();
+    let writer_native = native.clone();
+    let writer_inner = Arc::new(std::sync::OnceLock::<Weak<Inner>>::new());
+    let writer_link = writer_inner.clone();
+    std::thread::Builder::new()
+        .name("infx-writer".into())
+        .spawn(move || write_loop(writer_native, outgoing, writer_link))?;
+    let inner = Arc::new(Inner {
+        native: native.clone(),
+        writer,
+        pending: Mutex::new(HashMap::new()),
+        next_id: AtomicU64::new(1),
+        sequence: AtomicU64::new(1),
+        events,
+        closed,
+        tools,
+        handler,
+        active: Mutex::new(None),
+        turn_changed,
+        initialized: Mutex::new(Value::Null),
+        workspace,
+        home,
+    });
+    let weak = Arc::downgrade(&inner);
+    let _ = writer_inner.set(weak.clone());
+    let executor = tokio::runtime::Handle::current();
+    std::thread::Builder::new()
+        .name("infx-events".into())
+        .spawn(move || read_loop(native, weak, executor, temporary))?;
+    Ok(Harness(inner))
+}
+
+impl Harness {
+    /// Initializes fx and keeps its capabilities, with INFX's own details.
+    async fn initialize(&self) -> Result<()> {
+        let mut initialized = self.request("initialize", json!({"protocolVersion":1,"clientCapabilities":{},"clientInfo":{"name":"infx","version":env!("CARGO_PKG_VERSION")}})).await?;
         initialized["agentInfo"] =
             json!({"name":"infx","title":"INFX","version":env!("CARGO_PKG_VERSION")});
         initialized["_meta"]["infx"] = json!({"nativeRevision":infx_sys::revision(),"sharedRuntime":true,"listener":"loopback-tcp"});
-        *harness.0.initialized.lock().unwrap() = initialized;
-        Ok(harness)
+        *self.0.initialized.lock().unwrap() = initialized;
+        Ok(())
     }
 }

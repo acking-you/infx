@@ -187,39 +187,10 @@ impl Harness {
             complete: false,
         };
         if method == "session/prompt" {
-            // A prompt dropped just before is still ending in fx, which
-            // refuses a new prompt until then, so wait for its reply.
-            let mut changed = self.0.turn_changed.subscribe();
-            let mut closed = self.0.closed.subscribe();
-            let deadline = tokio::time::Instant::now() + DRAIN_WAIT;
-            loop {
-                {
-                    let mut active = self.0.active.lock().unwrap();
-                    match active.as_ref() {
-                        None => {
-                            *active = Some(Active {
-                                id,
-                                session_id: params["sessionId"].as_str().unwrap_or_default().into(),
-                                handler: handler.unwrap_or_else(|| self.0.handler.clone()),
-                                draining: false,
-                            });
-                            self.0.turn_changed.send_replace(id);
-                            guard.turn = true;
-                            break;
-                        }
-                        Some(turn) if !turn.draining => return Err(Error::Busy),
-                        Some(_) => {}
-                    }
-                }
-                tokio::select! {
-                    changed = tokio::time::timeout_at(deadline, changed.changed()) => match changed {
-                        Ok(Ok(())) => {}
-                        Ok(Err(_)) => return Err(Error::Closed),
-                        Err(_) => return Err(Error::Busy),
-                    },
-                    _ = closed.wait_for(|done| *done) => return Err(Error::Closed),
-                }
-            }
+            let session_id = params["sessionId"].as_str().unwrap_or_default();
+            let handler = handler.unwrap_or_else(|| self.0.handler.clone());
+            self.claim_turn(id, session_id, handler).await?;
+            guard.turn = true;
         }
         let (written, write_result) = oneshot::channel();
         let queued_frame = queue(
@@ -249,6 +220,47 @@ impl Harness {
         // A prompt whose write failed or that fx answered needs no cancel.
         guard.complete = true;
         result
+    }
+
+    /// Takes the turn slot for prompt `id`. A prompt dropped just before is
+    /// still ending in fx, which refuses a new prompt until then, so this
+    /// waits up to `DRAIN_WAIT` for its reply; a turn that runs is `Busy`.
+    async fn claim_turn(
+        &self,
+        id: u64,
+        session_id: &str,
+        handler: Arc<dyn ClientHandler>,
+    ) -> Result<()> {
+        let mut changed = self.0.turn_changed.subscribe();
+        let mut closed = self.0.closed.subscribe();
+        let deadline = tokio::time::Instant::now() + DRAIN_WAIT;
+        loop {
+            {
+                let mut active = self.0.active.lock().unwrap();
+                match active.as_ref() {
+                    None => {
+                        *active = Some(Active {
+                            id,
+                            session_id: session_id.into(),
+                            handler,
+                            draining: false,
+                        });
+                        self.0.turn_changed.send_replace(id);
+                        return Ok(());
+                    }
+                    Some(turn) if !turn.draining => return Err(Error::Busy),
+                    Some(_) => {}
+                }
+            }
+            tokio::select! {
+                changed = tokio::time::timeout_at(deadline, changed.changed()) => match changed {
+                    Ok(Ok(())) => {}
+                    Ok(Err(_)) => return Err(Error::Closed),
+                    Err(_) => return Err(Error::Busy),
+                },
+                _ = closed.wait_for(|done| *done) => return Err(Error::Closed),
+            }
+        }
     }
 
     /// Queues a notification. `Ok` means it is queued in order behind earlier

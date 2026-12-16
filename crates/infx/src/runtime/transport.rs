@@ -2,13 +2,14 @@
 //! thread, one reader thread, and the dispatch of what fx sends back.
 
 use super::{Event, Inner, MAX_FRAME, MAX_OUTPUT_FRAME, Outgoing};
+use crate::tool::ClientHandler;
 use crate::{Error, Result, RpcError};
 use serde_json::{Value, json};
 use std::{
     sync::{Arc, Weak, atomic::Ordering},
     time::Duration,
 };
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 
 /// Queues a frame for the writer thread without waiting for fx to take it.
 pub(super) fn send(inner: &Inner, value: &Value) -> Result<()> {
@@ -142,6 +143,9 @@ pub(super) fn read_loop(
         }
     }
     native.close();
+    // fx closes its output only once its server has returned, after it has
+    // closed the session, stopped its processes and closed its stores, so
+    // nothing of fx's still has a file open in the directory.
     drop(temporary);
     if let Some(inner) = weak.upgrade() {
         inner.pending.lock().unwrap().clear();
@@ -163,77 +167,7 @@ fn dispatch(inner: &Arc<Inner>, mut message: Value, executor: &tokio::runtime::H
     if let Some(method) = message["method"].as_str().map(str::to_owned) {
         let params = message["params"].take();
         if let Some(id) = message.get("id").cloned() {
-            let mut turn_changed = inner.turn_changed.subscribe();
-            // A command's `fxtool` call belongs to the command, which can
-            // outlive its turn: fx neither refuses nor cancels it with the
-            // turn, so it is not tied to one here either.
-            let from_command = is_command_tool_call(&method, &params);
-            // One look at the slot: whether the turn is ending, which turn a
-            // callback belongs to, and its handler must agree.
-            let (turn_id, handler) = {
-                let active = inner.active.lock().unwrap();
-                if !from_command && active.as_ref().is_some_and(|turn| turn.draining) {
-                    drop(active);
-                    // The host dropped this turn; answer at once so fx can end it.
-                    let _ = send(
-                        inner,
-                        &json!({"jsonrpc":"2.0","id":id,"error":{"code":-32800,"message":"the prompt was cancelled"}}),
-                    );
-                    return;
-                }
-                let turn_id = if from_command {
-                    0
-                } else {
-                    *turn_changed.borrow_and_update()
-                };
-                let handler = active
-                    .as_ref()
-                    .map(|turn| turn.handler.clone())
-                    .unwrap_or_else(|| inner.handler.clone());
-                (turn_id, handler)
-            };
-            let weak = Arc::downgrade(inner);
-            let mut closed = inner.closed.subscribe();
-            let tool = params["name"]
-                .as_str()
-                .and_then(|name| inner.tools.get(name))
-                .cloned();
-            executor.spawn(async move {
-                let work = async move {
-                    if infx_sys::is_host_tool_method(&method) {
-                        let tool = tool.ok_or_else(|| Error::Invalid("host tool is not registered".into()))?;
-                        let output = tool.execute(serde_json::from_value(params)?).await?;
-                        serde_json::to_value(output).map_err(Error::from)
-                    } else { handler.request(method, params).await }
-                };
-                // Isolate host panics while guaranteeing dropped, timed-out,
-                // or cancelled callbacks do not leave detached futures running.
-                let mut task = AbortTask(tokio::spawn(work));
-                let result = tokio::select! {
-                    _ = closed.wait_for(|done| *done) => return,
-                    // fx has given up on the turn's requests, so this answer
-                    // is only a guard against waiting on one forever.
-                    _ = turn_changed.wait_for(|current| *current != turn_id), if turn_id != 0 => {
-                        Err(Error::Rpc(RpcError { code: -32800, message: "the prompt was cancelled".into(), data: None }))
-                    }
-                    result = tokio::time::timeout(Duration::from_secs(300), &mut task.0) => match result {
-                        Ok(Ok(result)) => result,
-                        Ok(Err(_)) => Err(Error::Invalid("host callback panicked".into())),
-                        Err(_) => Err(Error::Timeout),
-                    }
-                };
-                if let Some(inner) = weak.upgrade() {
-                    let reply = match result {
-                        Ok(value) => json!({"jsonrpc":"2.0","id":id,"result":value}),
-                        Err(error) => json!({"jsonrpc":"2.0","id":id,"error":error.rpc()}),
-                    };
-                    if let Err(error) = send(&inner, &reply) {
-                        // An oversized host result must settle the native
-                        // waiter instead of leaving the turn parked forever.
-                        let _ = send(&inner, &json!({"jsonrpc":"2.0","id":id,"error":error.rpc()}));
-                    }
-                }
-            });
+            dispatch_request(inner, id, method, params, executor);
         } else {
             let sequence = inner.sequence.fetch_add(1, Ordering::Relaxed);
             let _ = inner.events.send(Event {
@@ -243,28 +177,144 @@ fn dispatch(inner: &Arc<Inner>, mut message: Value, executor: &tokio::runtime::H
             });
         }
     } else if let Some(id) = message["id"].as_u64() {
-        // `active` then `pending`, as in RequestGuard::drop.
-        let mut active = inner.active.lock().unwrap();
-        if active
-            .as_ref()
-            .is_some_and(|turn| turn.draining && turn.id == id)
-        {
-            // fx has answered a dropped prompt, so its turn is over.
-            active.take();
-            inner.turn_changed.send_replace(0);
+        deliver_reply(inner, id, &mut message);
+    }
+}
+
+/// Where fx's request to the host goes.
+enum Route {
+    /// The host dropped the turn; refuse at once so fx can end it.
+    Refuse,
+    /// Run it with this handler, as part of turn `turn_id` (0: no turn).
+    Run {
+        turn_id: u64,
+        handler: Arc<dyn ClientHandler>,
+    },
+}
+
+/// One look at the turn slot decides whether the turn is ending, which turn
+/// a callback belongs to, and its handler, so the three agree.
+fn route(
+    inner: &Inner,
+    method: &str,
+    params: &Value,
+    turn_changed: &mut watch::Receiver<u64>,
+) -> Route {
+    // A command's `fxtool` call belongs to the command, which can outlive
+    // its turn: fx neither refuses nor cancels it with the turn, so it is
+    // not tied to one here either.
+    let from_command = is_command_tool_call(method, params);
+    let active = inner.active.lock().unwrap();
+    if !from_command && active.as_ref().is_some_and(|turn| turn.draining) {
+        return Route::Refuse;
+    }
+    let turn_id = if from_command {
+        0
+    } else {
+        *turn_changed.borrow_and_update()
+    };
+    let handler = active
+        .as_ref()
+        .map(|turn| turn.handler.clone())
+        .unwrap_or_else(|| inner.handler.clone());
+    Route::Run { turn_id, handler }
+}
+
+/// Answers fx's request `id` from a task, so the reader never waits on the
+/// host.
+fn dispatch_request(
+    inner: &Arc<Inner>,
+    id: Value,
+    method: String,
+    params: Value,
+    executor: &tokio::runtime::Handle,
+) {
+    let mut turn_changed = inner.turn_changed.subscribe();
+    let (turn_id, handler) = match route(inner, &method, &params, &mut turn_changed) {
+        Route::Refuse => {
+            let _ = send(inner, &reply(id, Err(cancelled())));
+            return;
         }
-        let reply = inner.pending.lock().unwrap().remove(&id);
-        drop(active);
-        if let Some(reply) = reply {
-            let result = if let Some(error) = message.get_mut("error") {
-                serde_json::from_value::<RpcError>(error.take())
-                    .map_err(Error::from)
-                    .and_then(|error| Err(error.into()))
+        Route::Run { turn_id, handler } => (turn_id, handler),
+    };
+    let weak = Arc::downgrade(inner);
+    let mut closed = inner.closed.subscribe();
+    let tool = params["name"]
+        .as_str()
+        .and_then(|name| inner.tools.get(name))
+        .cloned();
+    executor.spawn(async move {
+        let work = async move {
+            if infx_sys::is_host_tool_method(&method) {
+                let tool = tool.ok_or_else(|| Error::Invalid("host tool is not registered".into()))?;
+                let output = tool.execute(serde_json::from_value(params)?).await?;
+                serde_json::to_value(output).map_err(Error::from)
             } else {
-                Ok(message["result"].take())
-            };
-            let _ = reply.send(result);
+                handler.request(method, params).await
+            }
+        };
+        // Isolate host panics while guaranteeing dropped, timed-out,
+        // or cancelled callbacks do not leave detached futures running.
+        let mut task = AbortTask(tokio::spawn(work));
+        let result = tokio::select! {
+            _ = closed.wait_for(|done| *done) => return,
+            // fx has given up on the turn's requests, so this answer is
+            // only a guard against waiting on one forever.
+            _ = turn_changed.wait_for(|current| *current != turn_id), if turn_id != 0 => Err(cancelled()),
+            result = tokio::time::timeout(Duration::from_secs(300), &mut task.0) => match result {
+                Ok(Ok(result)) => result,
+                Ok(Err(_)) => Err(Error::Invalid("host callback panicked".into())),
+                Err(_) => Err(Error::Timeout),
+            }
+        };
+        if let Some(inner) = weak.upgrade() {
+            if let Err(error) = send(&inner, &reply(id.clone(), result)) {
+                // An oversized host result must settle the native
+                // waiter instead of leaving the turn parked forever.
+                let _ = send(&inner, &reply(id, Err(error)));
+            }
         }
+    });
+}
+
+fn cancelled() -> Error {
+    Error::Rpc(RpcError {
+        code: -32800,
+        message: "the prompt was cancelled".into(),
+        data: None,
+    })
+}
+
+fn reply(id: Value, result: Result<Value>) -> Value {
+    match result {
+        Ok(value) => json!({"jsonrpc":"2.0","id":id,"result":value}),
+        Err(error) => json!({"jsonrpc":"2.0","id":id,"error":error.rpc()}),
+    }
+}
+
+/// Hands fx's reply to request `id` to its caller.
+fn deliver_reply(inner: &Inner, id: u64, message: &mut Value) {
+    // `active` then `pending`, as in RequestGuard::drop.
+    let mut active = inner.active.lock().unwrap();
+    if active
+        .as_ref()
+        .is_some_and(|turn| turn.draining && turn.id == id)
+    {
+        // fx has answered a dropped prompt, so its turn is over.
+        active.take();
+        inner.turn_changed.send_replace(0);
+    }
+    let waiting = inner.pending.lock().unwrap().remove(&id);
+    drop(active);
+    if let Some(waiting) = waiting {
+        let result = if let Some(error) = message.get_mut("error") {
+            serde_json::from_value::<RpcError>(error.take())
+                .map_err(Error::from)
+                .and_then(|error| Err(error.into()))
+        } else {
+            Ok(message["result"].take())
+        };
+        let _ = waiting.send(result);
     }
 }
 
