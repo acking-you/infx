@@ -1,6 +1,6 @@
 //! Newline-delimited JSON-RPC framing for one attachment.
 use crate::{
-    Error, Events, Result,
+    Error, Event, Events, Result,
     runtime::{MAX_FRAME, MAX_OUTPUT_FRAME},
 };
 use serde_json::{Value, json};
@@ -59,23 +59,53 @@ pub(super) async fn write_frames(
     mut finishing: watch::Receiver<bool>,
 ) -> Result<()> {
     loop {
+        if *finishing.borrow() {
+            return finish(&mut write, &mut outgoing, &mut events).await;
+        }
         let message = tokio::select! {
             biased;
-            event = events.recv() => {
-                let event = event?;
-                json!({"jsonrpc":"2.0","method":event.method,"params":event.params})
-            }
+            event = events.recv() => event_frame(event?),
             message = outgoing.recv() => message.ok_or(Error::Closed)?,
-            _ = finishing.wait_for(|done| *done) => return Ok(()),
+            _ = finishing.wait_for(|done| *done) => continue,
         };
-        let mut bytes = serde_json::to_vec(&message)?;
-        if bytes.len() > MAX_OUTPUT_FRAME {
-            return Err(Error::Invalid("ACP output exceeds 64 MiB".into()));
-        }
-        bytes.push(b'\n');
-        write.write_all(&bytes).await?;
-        write.flush().await?;
+        write_frame(&mut write, &message).await?;
     }
+}
+
+/// Writes what is left for a peer whose input has ended and whose requests
+/// are done: the events already waiting, which hold its turns' updates,
+/// then its replies. Later events are not its own, so a busy harness does
+/// not keep the peer attached.
+async fn finish(
+    write: &mut (impl AsyncWrite + Unpin),
+    outgoing: &mut mpsc::Receiver<Value>,
+    events: &mut Events,
+) -> Result<()> {
+    for _ in 0..events.queued() {
+        match events.try_recv()? {
+            Some(event) => write_frame(write, &event_frame(event)).await?,
+            None => break,
+        }
+    }
+    while let Ok(message) = outgoing.try_recv() {
+        write_frame(write, &message).await?;
+    }
+    Ok(())
+}
+
+fn event_frame(event: Event) -> Value {
+    json!({"jsonrpc":"2.0","method":event.method,"params":event.params})
+}
+
+async fn write_frame(write: &mut (impl AsyncWrite + Unpin), message: &Value) -> Result<()> {
+    let mut bytes = serde_json::to_vec(message)?;
+    if bytes.len() > MAX_OUTPUT_FRAME {
+        return Err(Error::Invalid("ACP output exceeds 64 MiB".into()));
+    }
+    bytes.push(b'\n');
+    write.write_all(&bytes).await?;
+    write.flush().await?;
+    Ok(())
 }
 
 #[cfg(test)]

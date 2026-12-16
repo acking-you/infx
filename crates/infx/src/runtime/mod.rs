@@ -72,6 +72,10 @@ impl Events {
             Err(_) => Err(Error::Closed),
         }
     }
+    /// How many events wait to be received.
+    pub(crate) fn queued(&self) -> usize {
+        self.receiver.len()
+    }
     /// Slow subscribers get an explicit gap error and can continue receiving.
     pub async fn recv(&mut self) -> Result<Event> {
         if let Some(event) = self.try_recv()? {
