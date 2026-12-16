@@ -67,16 +67,8 @@ pub(super) fn write_loop(
         }
         let result = write_frame(&native, &frame);
         let closed = matches!(&result, Err(error) if error.code == CLOSED);
-        if let (Err(_), Some(id), Some(inner)) =
-            (&result, prompt, inner.get().and_then(Weak::upgrade))
-        {
-            // fx never got this prompt, so a dropped turn waiting on its
-            // answer is over.
-            let mut active = inner.active.lock().unwrap();
-            end_dropped_turn(&mut active, &inner.turn_changed, id);
-            // A prompt dropped after this point then finds no answer to
-            // wait for and frees its own slot (`active`, then `pending`).
-            inner.pending.lock().unwrap().remove(&id);
+        if let (Err(_), Some(id)) = (&result, prompt) {
+            forget_unsent_prompt(&inner, id);
         }
         if let Some(written) = written {
             let _ = written.send(result.map_err(Error::from));
@@ -304,6 +296,19 @@ fn reply(id: Value, result: Result<Value>) -> Value {
         Ok(value) => json!({"jsonrpc":"2.0","id":id,"result":value}),
         Err(error) => json!({"jsonrpc":"2.0","id":id,"error":error.rpc()}),
     }
+}
+
+/// fx never got prompt `id`, so a dropped turn waiting on its answer is
+/// over, and no answer will come.
+fn forget_unsent_prompt(inner: &std::sync::OnceLock<Weak<Inner>>, id: u64) {
+    let Some(inner) = inner.get().and_then(Weak::upgrade) else {
+        return;
+    };
+    let mut active = inner.active.lock().unwrap();
+    end_dropped_turn(&mut active, &inner.turn_changed, id);
+    // A prompt dropped after this point then finds no answer to wait for
+    // and frees its own slot (`active`, then `pending`).
+    inner.pending.lock().unwrap().remove(&id);
 }
 
 /// Frees the turn slot when it is held by dropped prompt `id`, whose turn
