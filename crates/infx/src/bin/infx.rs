@@ -119,13 +119,15 @@ struct Options {
 fn parse(mut args: impl Iterator<Item = String>) -> Result<Parsed> {
     let command = args.next().unwrap_or_else(|| "--help".into());
     let prompt = match command.as_str() {
-        "--help" | "-h" => return Ok(Parsed::Help),
+        flag if is_help(flag) => return Ok(Parsed::Help),
         "--version" => return Ok(Parsed::Version),
         "acp" => None,
-        "run" => Some(
-            args.next()
-                .ok_or_else(|| Error::Invalid("run requires a prompt".into()))?,
-        ),
+        "run" => match args.next() {
+            None => return Err(Error::Invalid("run requires a prompt".into())),
+            Some(flag) if is_help(&flag) => return Ok(Parsed::Help),
+            Some(flag) if flag == "--version" => return Ok(Parsed::Version),
+            Some(prompt) => Some(prompt),
+        },
         _ => {
             return Err(Error::Invalid(format!(
                 "unknown command {command}; use --help"
@@ -149,7 +151,8 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Parsed> {
     };
     while let Some(flag) = args.next() {
         match flag.as_str() {
-            "--help" => return Ok(Parsed::Help),
+            "--help" | "-h" => return Ok(Parsed::Help),
+            "--version" => return Ok(Parsed::Version),
             "--stdio" => options.stdio = true,
             "--no-native-tools" => options.native_tools = false,
             "--no-code-mode" => options.code_mode = Some(false),
@@ -163,6 +166,10 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Parsed> {
     }
     check(&options)?;
     Ok(Parsed::Run(Box::new(options)))
+}
+
+fn is_help(flag: &str) -> bool {
+    matches!(flag, "--help" | "-h")
 }
 
 /// Sets the option `flag` takes a value for.
@@ -460,6 +467,18 @@ mod tests {
             Parsed::Help
         ));
         assert!(matches!(parse_line("--version").unwrap(), Parsed::Version));
+        assert!(matches!(parse_line("run --help").unwrap(), Parsed::Help));
+        assert!(matches!(parse_line("run -h").unwrap(), Parsed::Help));
+        assert!(matches!(parse_line("run hi -h").unwrap(), Parsed::Help));
+        assert!(matches!(parse_line("acp -h").unwrap(), Parsed::Help));
+        assert!(matches!(
+            parse_line("run --version").unwrap(),
+            Parsed::Version
+        ));
+        assert!(matches!(
+            parse_line("acp --stdio --version").unwrap(),
+            Parsed::Version
+        ));
     }
 
     #[test]
