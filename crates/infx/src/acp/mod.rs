@@ -89,7 +89,8 @@ impl Harness {
     /// the latest 512) is disconnected with [`Error::Lagged`], since its view
     /// of the turn would have a gap.
     ///
-    /// The peer's frames reach fx in the order it sent them. A prompt sent
+    /// The peer's requests and notifications reach fx in the order it sent
+    /// them; its answers to fx's requests go as they come. A prompt sent
     /// while a dropped turn is still ending waits, up to 30 seconds, for that
     /// turn to end; the peer's later frames, cancels included, wait behind it.
     pub async fn serve_acp<R, W>(&self, read: R, write: W) -> Result<()>
@@ -244,7 +245,7 @@ impl Harness {
         let peer_id = id.clone();
         let task = tasks.spawn(async move {
             let result = harness
-                .request_from(&method, params, Some(handler.clone()), Some(queued))
+                .request_from(&method, params, Some(handler.clone()), Some(queued), None)
                 .await;
             let _ = handler.send(response(id, result)).await;
         });

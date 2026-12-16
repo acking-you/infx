@@ -75,22 +75,28 @@ pub(super) async fn write_frames(
 /// Writes what is left for a peer whose input has ended and whose requests
 /// are done: the events already waiting, which hold its turns' updates,
 /// then its replies. Later events are not its own, so a busy harness does
-/// not keep the peer attached.
+/// not keep the peer attached. A peer that missed events still gets its
+/// replies before it is disconnected with [`Error::Lagged`].
 async fn finish(
     write: &mut (impl AsyncWrite + Unpin),
     outgoing: &mut mpsc::Receiver<Value>,
     events: &mut Events,
 ) -> Result<()> {
+    let mut ended = Ok(());
     for _ in 0..events.queued() {
-        match events.try_recv()? {
-            Some(event) => write_frame(write, &event_frame(event)).await?,
-            None => break,
+        match events.try_recv() {
+            Ok(Some(event)) => write_frame(write, &event_frame(event)).await?,
+            Ok(None) => break,
+            Err(error) => {
+                ended = Err(error);
+                break;
+            }
         }
     }
     while let Ok(message) = outgoing.try_recv() {
         write_frame(write, &message).await?;
     }
-    Ok(())
+    ended
 }
 
 fn event_frame(event: Event) -> Value {

@@ -14,7 +14,7 @@ Select `--no-default-features --features build-from-source` for a source build.
 Repository builds use the fx submodule; packaged builds use the included source
 and its `REVISION`. Zig 0.17.1 is acquired and checksum-verified automatically
 inside Cargo's build output directory when needed. `ZIG` selects an existing
-compiler; `INFX_OFFLINE=1` disables compiler downloads. Automatic provisioning
+compiler; `INFX_OFFLINE`, set to any value, disables compiler downloads. Automatic provisioning
 selects the compiler for Cargo's host, while native compilation uses its target.
 
 A source build checks that its fx source is the pinned commit.

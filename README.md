@@ -171,8 +171,8 @@ Source builds are an explicit option. They compile the submodule in a checkout,
 or the bundled source in a packaged crate. They use Zig **0.17.1**, automatically
 obtaining the pinned, checksum-verified compiler when it is not already
 available. Downloads and compiler files stay in Cargo's build output directory.
-Set `ZIG` to use an existing compiler, or `INFX_OFFLINE=1` to prohibit compiler
-downloads. Python 3 is used only for repository preparation and verification.
+Set `ZIG` to use an existing compiler, or `INFX_OFFLINE` (to any value, even
+`0`) to prohibit compiler downloads. Python 3 is used only for repository preparation and verification.
 
 On Windows, use PowerShell or a developer terminal, and use `python` in place
 of `python3` in the repository commands below. Git Bash is recommended for
