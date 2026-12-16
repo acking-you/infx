@@ -121,6 +121,15 @@ impl Harness {
             if method.starts_with("_infx/") {
                 return Err(Error::Invalid("private control method".into()));
             }
+            if method == auth::METHOD {
+                // A token line after the handshake, or on stdio, which has
+                // none, stays here: fx never sees the token.
+                if let Some(id) = id {
+                    let refused = Err(Error::Invalid("already authenticated".into()));
+                    peer.send(response(id, refused)).await?;
+                }
+                continue;
+            }
             let params = message["params"].take();
             match id {
                 Some(id) => {

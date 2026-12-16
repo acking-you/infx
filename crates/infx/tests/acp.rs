@@ -76,6 +76,37 @@ async fn private_host_tool_method_disconnects_only_the_requesting_peer() {
     .expect("private host tool isolation timed out");
 }
 
+/// A token line after the handshake stays with INFX: a request is refused
+/// and the peer stays attached, and fx never sees the token.
+#[tokio::test]
+async fn a_token_line_after_the_handshake_is_refused_here() {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let root = tempfile::tempdir().unwrap();
+        let harness = Harness::builder(root.path()).build().await.unwrap();
+        let listener = harness
+            .listen("127.0.0.1:0".parse().unwrap())
+            .await
+            .unwrap();
+        let mut client = Client::connect(&listener).await;
+        client.initialize().await;
+        let token = json!({"token":listener.token()});
+        client
+            .send(json!({"jsonrpc":"2.0","method":"infx/authenticate","params":token}))
+            .await;
+        let refused = client.request(json!(2), "infx/authenticate", token).await;
+        assert_eq!(
+            refused["error"]["message"], "already authenticated",
+            "{refused}"
+        );
+        let listed = client.request(json!(3), "session/list", json!({})).await;
+        assert!(listed.get("result").is_some(), "{listed}");
+        listener.shutdown().await.unwrap();
+        harness.shutdown().await.unwrap();
+    })
+    .await
+    .expect("token line refusal timed out");
+}
+
 struct ApprovedTool;
 impl infx::tool::Tool for ApprovedTool {
     fn spec(&self) -> infx::tool::ToolSpec {
