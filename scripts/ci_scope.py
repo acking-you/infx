@@ -26,8 +26,8 @@ The jobs, and the paths that need them (the first match wins):
   the pinned fx release (a few minutes);
 - source: the same with fx built from vendor/fx, which takes about a quarter
   of an hour, so it runs only when the source build can change: vendor/ (the
-  fx submodule), crates/infx-sys/ (its build script and Zig pin), and the Zig
-  pin script;
+  fx submodule), crates/infx-sys/ (its build script and Zig pin), the Zig
+  pin script, and the smoke scripts it runs;
 - packages: the packaged crates, checked without Zig: any crate, vendor/fx
   (bundled into infx-sys), the README the infx crate ships, LICENSE and the
   packaging scripts.
@@ -41,6 +41,7 @@ Usage: python3 scripts/ci_scope.py  (in a GitHub Actions job)
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import re
@@ -61,8 +62,9 @@ JOBS = ("native", "source", "packages")
 
 FULL = (".github/", "scripts/ci_scope.py", "Cargo.toml", "Cargo.lock", ".gitmodules", "rust-toolchain", "rust-toolchain.toml")
 INERT = ("docs/", "AGENTS.md", ".gitignore", "scripts/verify-registry.py")
-SOURCE = ("vendor/", "crates/infx-sys/", "scripts/pin-zig.py")
-RUST = ("crates/", "examples/", "README.md", "LICENSE", "scripts/smoke-cli.py", "scripts/smoke-examples.py", "scripts/prepare-native.py")
+# The source job runs the smoke scripts too.
+SOURCE = ("vendor/", "crates/infx-sys/", "scripts/pin-zig.py", "scripts/smoke-cli.py", "scripts/smoke-examples.py")
+RUST = ("crates/", "examples/", "README.md", "LICENSE", "scripts/prepare-native.py")
 PACKAGING = ("scripts/bundle-native.py", "scripts/verify-packages.py", "scripts/test-native-distribution.py")
 
 
@@ -218,7 +220,7 @@ def run() -> Scope:
         for path in changed:
             print(f"Changed: {path!r} -> {', '.join(classify(path)) or 'nothing'}", file=sys.stderr)
         decide(changed, scope)
-    except (KeyError, OSError, ValueError, RuntimeError, subprocess.TimeoutExpired, urllib.error.URLError) as error:
+    except (KeyError, OSError, ValueError, RuntimeError, subprocess.TimeoutExpired, urllib.error.URLError, http.client.HTTPException) as error:
         scope = Scope()
         scope.everything(f"cannot decide what the change needs ({error})")
     return scope
@@ -256,6 +258,7 @@ def self_test() -> int:
         "crates/infx-sys/native-release.json": JOBS,
         "vendor/fx": JOBS,
         "scripts/pin-zig.py": JOBS,
+        "scripts/smoke-cli.py": JOBS,
         "scripts/verify-packages.py": ("packages",),
         ".github/workflows/ci.yml": ("full",),
         "Cargo.lock": ("full",),

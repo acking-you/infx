@@ -166,9 +166,11 @@ jobs:
           if-no-files-found: error
 
   # One check that says whether the run passed: every job either passed or
-  # was not needed.
+  # was not needed. A pull request from a branch of this repository runs no
+  # jobs (its push run checks the same commit), so its run's check takes
+  # another name and cannot stand in for a failed push run's "CI result".
   result:
-    name: CI result
+    name: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref != 'main' && 'CI result (in the push run)' || 'CI result' }}
     needs: [scope, native, source, packages]
     if: always()
     runs-on: ubuntu-24.04
