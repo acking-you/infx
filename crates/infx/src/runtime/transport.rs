@@ -1,7 +1,7 @@
 //! Moves frames between the harness and the native engine: one writer
 //! thread, one reader thread, and the dispatch of what fx sends back.
 
-use super::{Event, Inner, MAX_FRAME, MAX_OUTPUT_FRAME, Outgoing};
+use super::{Active, Event, Inner, MAX_FRAME, MAX_OUTPUT_FRAME, Outgoing};
 use crate::tool::ClientHandler;
 use crate::{Error, Result, RpcError};
 use serde_json::{Value, json};
@@ -67,22 +67,16 @@ pub(super) fn write_loop(
         }
         let result = write_frame(&native, &frame);
         let closed = matches!(&result, Err(error) if error.code == CLOSED);
-        if let (Err(_), Some(id)) = (&result, prompt) {
+        if let (Err(_), Some(id), Some(inner)) =
+            (&result, prompt, inner.get().and_then(Weak::upgrade))
+        {
             // fx never got this prompt, so a dropped turn waiting on its
             // answer is over.
-            if let Some(inner) = inner.get().and_then(Weak::upgrade) {
-                let mut active = inner.active.lock().unwrap();
-                if active
-                    .as_ref()
-                    .is_some_and(|turn| turn.draining && turn.id == id)
-                {
-                    active.take();
-                    inner.turn_changed.send_replace(0);
-                }
-                // A prompt dropped after this point then finds no answer to
-                // wait for and frees its own slot (`active`, then `pending`).
-                inner.pending.lock().unwrap().remove(&id);
-            }
+            let mut active = inner.active.lock().unwrap();
+            end_dropped_turn(&mut active, &inner.turn_changed, id);
+            // A prompt dropped after this point then finds no answer to
+            // wait for and frees its own slot (`active`, then `pending`).
+            inner.pending.lock().unwrap().remove(&id);
         }
         if let Some(written) = written {
             let _ = written.send(result.map_err(Error::from));
@@ -312,18 +306,25 @@ fn reply(id: Value, result: Result<Value>) -> Value {
     }
 }
 
-/// Hands fx's reply to request `id` to its caller.
-fn deliver_reply(inner: &Inner, id: u64, message: &mut Value) {
-    // `active` then `pending`, as in RequestGuard::drop.
-    let mut active = inner.active.lock().unwrap();
+/// Frees the turn slot when it is held by dropped prompt `id`, whose turn
+/// fx has ended or never started.
+fn end_dropped_turn(active: &mut Option<Active>, turn_changed: &watch::Sender<u64>, id: u64) {
     if active
         .as_ref()
         .is_some_and(|turn| turn.draining && turn.id == id)
     {
-        // fx has answered a dropped prompt, so its turn is over.
         active.take();
-        inner.turn_changed.send_replace(0);
+        turn_changed.send_replace(0);
     }
+}
+
+/// Hands fx's reply to request `id` to its caller.
+fn deliver_reply(inner: &Inner, id: u64, message: &mut Value) {
+    // `active` then `pending`, as in RequestGuard::drop.
+    let mut active = inner.active.lock().unwrap();
+    // fx has answered this request; if it was a dropped prompt, its turn is
+    // over.
+    end_dropped_turn(&mut active, &inner.turn_changed, id);
     let waiting = inner.pending.lock().unwrap().remove(&id);
     drop(active);
     if let Some(waiting) = waiting {
