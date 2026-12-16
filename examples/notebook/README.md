@@ -51,7 +51,9 @@ session ID through the listener. The application also prints
 `ACP token file: <PATH>`, the private file that holds the listener's token;
 every connection must send that token first. A stdio client can use
 `infx acp --connect 127.0.0.1:7788 --token-file <PATH>`. The listener closes,
-and the token file is removed, when the answer finishes.
+and the token file is removed, when the answer finishes. A notebook stopped
+mid-answer, for example with Ctrl-C, leaves the file behind; the token in it no
+longer opens anything, and a later answer on the same port replaces it.
 It grants trusted local clients control of the same engine. Do not create a
 second session if you intend to observe the SDK's current session.
 

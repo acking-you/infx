@@ -137,6 +137,11 @@ must first send the listener's token (see
 `acp::bridge_stdio` takes that token as a second argument. `infx acp --connect`
 sends it from `--token-file` or `INFX_ACP_TOKEN`.
 
+Two behaviors change as well. Commands the agent runs now get `fxtool` by
+default; turn code mode off with `Builder::code_mode(false)` or
+`infx --no-code-mode`. fx v0.0.23 saves new sessions in its v2 store
+(`.fx/sessions/v2/`); sessions saved by 0.1 are still listed and loaded.
+
 Default builds require Rust 1.85 or newer and the platform linker. They use
 precompiled static libraries from **fx v0.0.23**, selected by Cargo's target.
 No Zig compiler, fx executable, or build-time download script is needed by a
