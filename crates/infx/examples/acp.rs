@@ -50,9 +50,12 @@ async fn run() -> Result<()> {
             tokio::select! {
                 result = &mut interrupted => break result,
                 result = &mut stdio, if stdio_open => {
-                    if let Err(error) = result { break Err(error); }
+                    // Stdio ending, by EOF or an error, detaches it while
+                    // listener clients keep working.
+                    if let Err(error) = result {
+                        eprintln!("stdio ACP client ended: {error}");
+                    }
                     stdio_open = false;
-                    // EOF detaches stdio while listener clients keep working.
                 }
             }
         };

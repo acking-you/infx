@@ -208,6 +208,8 @@ impl Session {
         // waits in `early`, at most 8 MiB of it; the oldest goes first, as
         // it is the earlier turn's.
         let mut start = None;
+        // Once fx has answered, events from here on are a later turn's.
+        let mut end = u64::MAX;
         let mut early: std::collections::VecDeque<(u64, String)> =
             std::collections::VecDeque::new();
         let mut early_bytes = 0;
@@ -233,7 +235,9 @@ impl Session {
                     };
                     // Events from `end` on came after fx's answer, so they
                     // belong to a later turn.
-                    let end = ended.try_recv().unwrap_or(u64::MAX);
+                    if let Ok(answered) = ended.try_recv() {
+                        end = answered;
+                    }
                     let turn_range = first..end;
                     for (sequence, chunk) in early.drain(..) {
                         if turn_range.contains(&sequence) {
@@ -254,6 +258,12 @@ impl Session {
                 },
                 event = events.recv() => {
                     let event = event?;
+                    if let Ok(answered) = ended.try_recv() {
+                        end = answered;
+                    }
+                    if event.sequence >= end {
+                        continue;
+                    }
                     match start {
                         Some(first) => self.collect_from(first, &mut text, &event)?,
                         None => if let Some(chunk) = self.chunk(&event).filter(|chunk| !chunk.is_empty()) {

@@ -90,7 +90,7 @@ impl Harness {
     /// of the turn would have a gap.
     ///
     /// The peer's requests and notifications reach fx in the order it sent
-    /// them; its answers to fx's requests go as they come. A prompt sent
+    /// them. A prompt sent
     /// while a dropped turn is still ending waits, up to 30 seconds, for that
     /// turn to end; the peer's later frames, cancels included, wait behind it.
     pub async fn serve_acp<R, W>(&self, read: R, write: W) -> Result<()>

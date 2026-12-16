@@ -110,13 +110,15 @@ impl Drop for ReplyGuard<'_> {
             let cancel =
                 json!({"jsonrpc":"2.0","method":"$/cancel_request","params":{"requestId":self.id}});
             // A full output queue gets the notice once it has room.
+            // (Nested rather than a let chain, which needs Rust 1.88.)
             if let Err(mpsc::error::TrySendError::Full(cancel)) = self.peer.output.try_send(cancel)
-                && let Ok(runtime) = tokio::runtime::Handle::try_current()
             {
-                let output = self.peer.output.clone();
-                runtime.spawn(async move {
-                    let _ = output.send(cancel).await;
-                });
+                if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+                    let output = self.peer.output.clone();
+                    runtime.spawn(async move {
+                        let _ = output.send(cancel).await;
+                    });
+                }
             }
         }
     }
