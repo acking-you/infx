@@ -47,7 +47,14 @@ async fn run() -> Result<()> {
     // Listen before starting, so a signal during the start shuts the
     // harness down, and its temporary state directory is removed.
     let mut interrupts = Interrupts::new()?;
-    let harness = start(&options, &mut interrupts).await?;
+    let Some(harness) = start(&options, &mut interrupts).await? else {
+        // A signal during the start ends `acp` as it would once serving,
+        // and `run` as an interrupted turn.
+        return match options.prompt {
+            Some(_) => Err(Error::Invalid("interrupted".into())),
+            None => Ok(()),
+        };
+    };
     let mut listener = None;
     let result = match options.prompt {
         Some(prompt) => prompt_once(&harness, prompt, &mut interrupts).await,
@@ -64,15 +71,15 @@ async fn run() -> Result<()> {
     }
 }
 
-/// Builds the harness. A signal while it starts lets the start finish and
-/// then shuts the harness down, so its temporary state is removed; a second
-/// signal ends the CLI at once.
-async fn start(options: &Options, interrupts: &mut Interrupts) -> Result<Harness> {
+/// Builds the harness, or returns `None` when a signal came while it
+/// started. The start then finishes and the harness is shut down, so its
+/// temporary state is removed; a second signal ends the CLI at once.
+async fn start(options: &Options, interrupts: &mut Interrupts) -> Result<Option<Harness>> {
     let building = build(options);
     tokio::pin!(building);
     tokio::select! {
         biased;
-        harness = &mut building => return harness,
+        harness = &mut building => return harness.map(Some),
         () = interrupts.next() => {},
     }
     let shutdown = async {
@@ -84,7 +91,7 @@ async fn start(options: &Options, interrupts: &mut Interrupts) -> Result<Harness
         result = shutdown => result?,
         () = interrupts.next() => {},
     }
-    Err(Error::Invalid("interrupted".into()))
+    Ok(None)
 }
 
 /// Stops the listener, if any, and then the harness.
@@ -175,6 +182,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Parsed> {
             "--stdio" => options.stdio = true,
             "--no-native-tools" => options.native_tools = false,
             "--no-code-mode" => options.code_mode = Some(false),
+            _ if !TAKES_VALUE.contains(&flag.as_str()) => return Err(unexpected(&flag, &options)),
             _ => {
                 let value = args
                     .next()
@@ -185,6 +193,32 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Parsed> {
     }
     check(&options)?;
     Ok(Parsed::Run(Box::new(options)))
+}
+
+/// The options that take a value, as [`set_option`] reads them.
+const TAKES_VALUE: &[&str] = &[
+    "--workspace",
+    "--state-dir",
+    "--model",
+    "--provider",
+    "--base-url",
+    "--api-key-env",
+    "--listen",
+    "--token-file",
+    "--connect",
+];
+
+/// The error for an argument that names no option.
+fn unexpected(argument: &str, options: &Options) -> Error {
+    if argument.starts_with('-') {
+        Error::Invalid(format!("unknown option {argument}"))
+    } else if options.prompt.is_some() {
+        Error::Invalid(format!(
+            "unexpected argument {argument}: quote a prompt of several words"
+        ))
+    } else {
+        Error::Invalid(format!("unexpected argument {argument}"))
+    }
 }
 
 fn is_help(flag: &str) -> bool {
@@ -238,13 +272,15 @@ fn check(options: &Options) -> Result<()> {
             "--connect takes only --token-file: the listener's harness has its own options".into(),
         ));
     }
+    if options.prompt.is_some()
+        && (options.stdio || options.listen.is_some() || options.token_file.is_some())
+    {
+        return Err(Error::Invalid("transport options require acp".into()));
+    }
     if options.connect.is_none() && options.token_file.is_some() && options.listen.is_none() {
         return Err(Error::Invalid(
             "--token-file requires --listen or --connect".into(),
         ));
-    }
-    if options.prompt.is_some() && (options.stdio || options.listen.is_some()) {
-        return Err(Error::Invalid("transport options require acp".into()));
     }
     Ok(())
 }
@@ -412,11 +448,12 @@ fn print_event(event: &infx::Event) -> Result<()> {
     Ok(())
 }
 
-/// Ctrl-C and, on Unix, SIGTERM (on Windows, Ctrl-Break and the console's
-/// close, logoff, and shutdown events), listened for once for the whole
-/// run, so no signal falls between two listeners. A service manager's stop
-/// or a closed console window ends the CLI as Ctrl-C does, so the
-/// listener's token file is removed then too. Windows ends the process a
+/// Ctrl-C and, on Unix, SIGTERM (on Windows, Ctrl-Break, a closed console
+/// window, and system shutdown), listened for once for the whole run, so no
+/// signal falls between two listeners. A service manager's stop or a closed
+/// console window ends the CLI as Ctrl-C does, so the listener's token file
+/// is removed then too. Logoff is not listened for: Windows sends it only
+/// to services, for any user's logoff. Windows ends the process a
 /// few seconds after a close event, so a slow shutdown can still be cut
 /// short there. SIGHUP keeps its own handling, so `nohup` still keeps the
 /// CLI running.
@@ -428,8 +465,6 @@ struct Interrupts {
     #[cfg(windows)]
     ctrl_close: tokio::signal::windows::CtrlClose,
     #[cfg(windows)]
-    ctrl_logoff: tokio::signal::windows::CtrlLogoff,
-    #[cfg(windows)]
     ctrl_shutdown: tokio::signal::windows::CtrlShutdown,
     #[cfg(not(windows))]
     interrupt: tokio::signal::unix::Signal,
@@ -440,12 +475,11 @@ struct Interrupts {
 impl Interrupts {
     #[cfg(windows)]
     fn new() -> std::io::Result<Self> {
-        use tokio::signal::windows::{ctrl_break, ctrl_c, ctrl_close, ctrl_logoff, ctrl_shutdown};
+        use tokio::signal::windows::{ctrl_break, ctrl_c, ctrl_close, ctrl_shutdown};
         Ok(Self {
             ctrl_c: ctrl_c()?,
             ctrl_break: ctrl_break()?,
             ctrl_close: ctrl_close()?,
-            ctrl_logoff: ctrl_logoff()?,
             ctrl_shutdown: ctrl_shutdown()?,
         })
     }
@@ -466,7 +500,6 @@ impl Interrupts {
             _ = self.ctrl_c.recv() => {},
             _ = self.ctrl_break.recv() => {},
             _ = self.ctrl_close.recv() => {},
-            _ = self.ctrl_logoff.recv() => {},
             _ = self.ctrl_shutdown.recv() => {},
         }
         #[cfg(not(windows))]
@@ -556,5 +589,16 @@ mod tests {
         ] {
             assert!(parse_line(line).is_err(), "{line}");
         }
+    }
+
+    #[test]
+    fn errors_name_the_problem() {
+        let message = |line: &str| parse_line(line).unwrap_err().to_string();
+        assert!(message("acp --bogus").contains("unknown option --bogus"));
+        assert!(message("acp --bogus x").contains("unknown option --bogus"));
+        assert!(message("run Explain this").contains("quote a prompt"));
+        assert!(message("acp stray").contains("unexpected argument stray"));
+        assert!(message("acp --model").contains("--model requires a value"));
+        assert!(message("run hi --token-file t").contains("require acp"));
     }
 }
