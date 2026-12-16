@@ -228,3 +228,78 @@ async fn a_command_that_outlives_its_turn_gets_its_tool_answer() {
     .await
     .expect("background command turn timed out");
 }
+
+/// The text of the last user message in a model request.
+fn last_prompt(body: &Value) -> String {
+    body["input"]
+        .as_array()
+        .and_then(|items| items.iter().rev().find(|item| item["role"] == "user"))
+        .map(|item| item["content"].to_string())
+        .unwrap_or_default()
+}
+
+/// One process runs one tool bridge for all its harnesses. A harness whose
+/// temporary state directory is gone must not take `fxtool` from the others.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fxtool_outlives_another_temporary_harness() {
+    tokio::time::timeout(Duration::from_secs(60), async {
+        let model = support::Model::start(move |_, body| {
+            let last = &body["input"].as_array().unwrap().last().unwrap();
+            if body["tools"].to_string().contains("permission_decision") {
+                support::tool(
+                    "permission_decision",
+                    json!({"risk":"low","decision":"clear","rationale":"explicit test request"}),
+                )
+            } else if last["type"] == "function_call_output" {
+                support::text(&format!("seen {}", last["output"]))
+            } else if last_prompt(body).contains("hold") {
+                support::tool(
+                    "exec_command",
+                    json!({"cmd":"sleep 20","login":false,"yield_time_ms":300}),
+                )
+            } else {
+                support::tool(
+                    "exec_command",
+                    json!({
+                        "cmd": "fxtool lookup_inventory '{\"sku\":\"demo\"}'; echo rc=$?",
+                        "login": false,
+                    }),
+                )
+            }
+        })
+        .await;
+        let calls = Arc::new(AtomicUsize::new(0));
+        let start = |workspace: &std::path::Path| {
+            Harness::builder(workspace)
+                .tool(Lookup(calls.clone()))
+                .model("openai/gpt-5")
+                .base_url(&model.url)
+                .api_key("test-key")
+                .build()
+        };
+        let (first_workspace, second_workspace) =
+            (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let first = start(first_workspace.path()).await.unwrap();
+        let second = start(second_workspace.path()).await.unwrap();
+        // The first harness's command starts the bridge; the second's keeps
+        // it running once the first harness is gone.
+        first
+            .session()
+            .await
+            .unwrap()
+            .ask("hold the bridge")
+            .await
+            .unwrap();
+        let session = second.session().await.unwrap();
+        session.ask("hold the bridge too").await.unwrap();
+        first.shutdown().await.unwrap();
+        let answer = session.ask("look up the demo SKU").await.unwrap();
+        assert!(answer.text.contains("inventory=7"), "{}", answer.text);
+        assert!(answer.text.contains("rc=0"), "{}", answer.text);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        second.shutdown().await.unwrap();
+    })
+    .await
+    .expect("code mode turns timed out");
+}

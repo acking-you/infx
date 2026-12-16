@@ -140,11 +140,16 @@ impl Builder {
 
     /// The configuration fx starts with.
     fn native_config(&self, home: &Path, workspace: &Path, specs: &[ToolSpec]) -> Result<Vec<u8>> {
+        let cache = shared_cache(&self.environment);
+        let environment = self
+            .environment
+            .iter()
+            .chain(cache.iter().map(|(key, value)| (key, value)));
         let mut config = json!({
             "home": home, "workspace_root": workspace, "model": self.model,
             "provider": self.provider, "api_key": self.api_key, "responses_base_url": self.base_url,
             "instructions": self.instructions, "native_tools": self.native_tools, "tools": specs,
-            "environment": self.environment.iter().map(|(key,value)| json!({"key":key,"value":value})).collect::<Vec<_>>()
+            "environment": environment.map(|(key,value)| json!({"key":key,"value":value})).collect::<Vec<_>>()
         });
         // Sent only when set: a native library without code mode rejects the key.
         if let Some(enabled) = self.code_mode {
@@ -152,6 +157,32 @@ impl Builder {
         }
         Ok(serde_json::to_vec(&config)?)
     }
+}
+
+/// Where fx keeps `fxtool` on Linux and macOS: the user's cache folder, not
+/// the one under the state directory, which fx takes as its home.
+///
+/// One process runs one tool bridge for all its harnesses, and the bridge
+/// keeps using the `fxtool` of the harness that started it. Under a
+/// temporary state directory that copy goes when its harness shuts down,
+/// and the other harnesses' commands would no longer find `fxtool`. A cache
+/// folder set by the host or by [`Builder::env`] is kept.
+fn shared_cache(environment: &HashMap<String, String>) -> Option<(String, String)> {
+    const NAME: &str = "XDG_CACHE_HOME";
+    if cfg!(windows) || environment.contains_key(NAME) || std::env::var_os(NAME).is_some() {
+        return None;
+    }
+    let home = PathBuf::from(std::env::var_os("HOME")?);
+    if !home.is_absolute() {
+        return None;
+    }
+    let below = if cfg!(target_os = "macos") {
+        "Library/Caches"
+    } else {
+        ".cache"
+    };
+    let cache = home.join(below).into_os_string().into_string().ok()?;
+    Some((NAME.to_owned(), cache))
 }
 
 /// Starts the writer and reader threads around a new native engine. The
