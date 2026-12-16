@@ -12,9 +12,12 @@ use serde_json::{Value, json};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, Weak, atomic::AtomicU64},
+    sync::{
+        Arc, Mutex, Weak,
+        atomic::{AtomicU64, AtomicUsize},
+    },
 };
-use tokio::sync::{broadcast, watch};
+use tokio::sync::{Notify, broadcast, watch};
 
 pub struct Builder {
     workspace: PathBuf,
@@ -171,9 +174,11 @@ fn start(
     let writer_native = native.clone();
     let writer_inner = Arc::new(std::sync::OnceLock::<Weak<Inner>>::new());
     let writer_link = writer_inner.clone();
+    let queued = Arc::new(AtomicUsize::new(0));
+    let writer_queued = queued.clone();
     std::thread::Builder::new()
         .name("infx-writer".into())
-        .spawn(move || write_loop(writer_native, outgoing, writer_link))?;
+        .spawn(move || write_loop(writer_native, outgoing, writer_link, writer_queued))?;
     let inner = Arc::new(Inner {
         native: native.clone(),
         writer,
@@ -186,6 +191,9 @@ fn start(
         handler,
         active: Mutex::new(None),
         turn_changed,
+        waiting: Mutex::new(HashMap::new()),
+        cancelled: Notify::new(),
+        queued,
         initialized: Mutex::new(Value::Null),
         workspace,
         home,

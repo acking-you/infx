@@ -19,11 +19,11 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicU64, AtomicUsize, Ordering},
     },
     time::Duration,
 };
-use tokio::sync::{broadcast, oneshot, watch};
+use tokio::sync::{Notify, broadcast, oneshot, watch};
 
 /// The largest frame fx reads (`Reader.frame_resource_byte_limit`, 8 MiB).
 pub(crate) const MAX_FRAME: usize = 8 * 1024 * 1024;
@@ -103,6 +103,21 @@ struct Active {
 
 /// How long a new prompt waits for a cancelled turn to end in fx.
 const DRAIN_WAIT: Duration = Duration::from_secs(30);
+/// Frames the writer may hold before a notification is refused as busy.
+/// Requests are bounded by `MAX_PENDING` and replies by fx's own limits.
+const MAX_QUEUED: usize = 1024;
+
+struct Waiting {
+    session_id: String,
+    cancelled: bool,
+}
+
+/// How a prompt's wait for the turn slot ended.
+enum Claim {
+    Claimed,
+    /// A cancel for its session came while it waited.
+    Cancelled,
+}
 
 pub(crate) struct Inner {
     native: Arc<infx_sys::Runtime>,
@@ -116,10 +131,54 @@ pub(crate) struct Inner {
     handler: Arc<dyn ClientHandler>,
     active: Mutex<Option<Active>>,
     turn_changed: watch::Sender<u64>,
+    /// Prompts waiting in `claim_turn`, by id, with their session and
+    /// whether a cancel for that session came while they waited.
+    waiting: Mutex<HashMap<u64, Waiting>>,
+    /// Wakes the prompts in `waiting` when one of them is cancelled.
+    cancelled: Notify,
+    /// Frames in the writer's queue.
+    queued: Arc<AtomicUsize>,
     initialized: Mutex<Value>,
     workspace: PathBuf,
     home: PathBuf,
 }
+impl Inner {
+    /// Cancels the prompts of `session_id` that wait for the turn slot.
+    fn cancel_waiting(&self, session_id: &str) {
+        let mut found = false;
+        for waiting in self.waiting.lock().unwrap().values_mut() {
+            if waiting.session_id == session_id {
+                waiting.cancelled = true;
+                found = true;
+            }
+        }
+        if found {
+            self.cancelled.notify_waiters();
+        }
+    }
+}
+
+/// Lists a prompt in `Inner::waiting` while it waits for the turn slot.
+struct WaitingGuard<'a> {
+    inner: &'a Inner,
+    id: u64,
+}
+impl<'a> WaitingGuard<'a> {
+    fn enter(inner: &'a Inner, id: u64, session_id: &str) -> Self {
+        let waiting = Waiting {
+            session_id: session_id.into(),
+            cancelled: false,
+        };
+        inner.waiting.lock().unwrap().insert(id, waiting);
+        Self { inner, id }
+    }
+}
+impl Drop for WaitingGuard<'_> {
+    fn drop(&mut self) {
+        self.inner.waiting.lock().unwrap().remove(&self.id);
+    }
+}
+
 impl Drop for Inner {
     fn drop(&mut self) {
         self.native.close();
@@ -158,7 +217,9 @@ impl Harness {
     /// Calls any fx ACP control method. Parameters and replies retain the native
     /// protocol shape, so new native capabilities do not require a Rust release.
     /// Dropping a prompt future cancels that turn; other submitted operations
-    /// may still finish. Control requests time out after 60 seconds.
+    /// may still finish. Control requests time out after 60 seconds; one that
+    /// times out before fx has taken it is never sent, while one fx has taken
+    /// may still take effect.
     pub async fn request(&self, method: &str, params: Value) -> Result<Value> {
         self.request_from(method, params, None, None).await
     }
@@ -193,7 +254,10 @@ impl Harness {
         if method == "session/prompt" {
             let session_id = params["sessionId"].as_str().unwrap_or_default();
             let handler = handler.unwrap_or_else(|| self.0.handler.clone());
-            self.claim_turn(id, session_id, handler).await?;
+            if let Claim::Cancelled = self.claim_turn(id, session_id, handler).await? {
+                // fx never saw it, so it ends as a cancelled turn would.
+                return Ok(json!({"stopReason":"cancelled"}));
+            }
             guard.turn = true;
         }
         let (written, write_result) = oneshot::channel();
@@ -229,16 +293,27 @@ impl Harness {
     /// Takes the turn slot for prompt `id`. A prompt dropped just before is
     /// still ending in fx, which refuses a new prompt until then, so this
     /// waits up to `DRAIN_WAIT` for its reply; a turn that runs is `Busy`.
+    /// A cancel for the session while it waits cancels it: sent now, that
+    /// cancel would reach fx before this prompt and end the old turn.
     async fn claim_turn(
         &self,
         id: u64,
         session_id: &str,
         handler: Arc<dyn ClientHandler>,
-    ) -> Result<()> {
+    ) -> Result<Claim> {
+        let _waiting = WaitingGuard::enter(&self.0, id, session_id);
         let mut changed = self.0.turn_changed.subscribe();
         let mut closed = self.0.closed.subscribe();
         let deadline = tokio::time::Instant::now() + DRAIN_WAIT;
+        let mut handler = Some(handler);
         loop {
+            // Listen before looking, so a cancel in between still wakes us.
+            let cancelled = self.0.cancelled.notified();
+            tokio::pin!(cancelled);
+            cancelled.as_mut().enable();
+            if self.0.waiting.lock().unwrap()[&id].cancelled {
+                return Ok(Claim::Cancelled);
+            }
             {
                 let mut active = self.0.active.lock().unwrap();
                 match active.as_ref() {
@@ -246,11 +321,11 @@ impl Harness {
                         *active = Some(Active {
                             id,
                             session_id: session_id.into(),
-                            handler,
+                            handler: handler.take().unwrap(),
                             draining: false,
                         });
                         self.0.turn_changed.send_replace(id);
-                        return Ok(());
+                        return Ok(Claim::Claimed);
                     }
                     Some(turn) if !turn.draining => return Err(Error::Busy),
                     Some(_) => {}
@@ -262,6 +337,7 @@ impl Harness {
                     Ok(Err(_)) => return Err(Error::Closed),
                     Err(_) => return Err(Error::Busy),
                 },
+                () = &mut cancelled => {}
                 _ = closed.wait_for(|done| *done) => return Err(Error::Closed),
             }
         }
@@ -269,7 +345,18 @@ impl Harness {
 
     /// Queues a notification. `Ok` means it is queued in order behind earlier
     /// frames, not that fx has read it yet.
+    ///
+    /// A notification is refused as busy while fx has not taken many earlier
+    /// frames, so a peer cannot grow the queue without bound.
     pub fn notify(&self, method: &str, params: Value) -> Result<()> {
+        if self.0.queued.load(Ordering::Acquire) >= MAX_QUEUED {
+            return Err(Error::Busy);
+        }
+        if method == "session/cancel" {
+            if let Some(session_id) = params["sessionId"].as_str() {
+                self.0.cancel_waiting(session_id);
+            }
+        }
         send(
             &self.0,
             &json!({"jsonrpc":"2.0","method":method,"params":params}),

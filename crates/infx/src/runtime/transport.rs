@@ -6,7 +6,10 @@ use crate::tool::ClientHandler;
 use crate::{Error, Result, RpcError};
 use serde_json::{Value, json};
 use std::{
-    sync::{Arc, Weak, atomic::Ordering},
+    sync::{
+        Arc, Weak,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::Duration,
 };
 use tokio::sync::{oneshot, watch};
@@ -27,14 +30,17 @@ pub(super) fn queue(
         return Err(Error::Invalid("ACP frame exceeds 8 MiB".into()));
     }
     frame.push(b'\n');
-    inner
-        .writer
-        .send(Outgoing {
-            frame,
-            written,
-            prompt,
-        })
-        .map_err(|_| Error::Closed)
+    inner.queued.fetch_add(1, Ordering::AcqRel);
+    let sent = inner.writer.send(Outgoing {
+        frame,
+        written,
+        prompt,
+    });
+    if sent.is_err() {
+        inner.queued.fetch_sub(1, Ordering::AcqRel);
+        return Err(Error::Closed);
+    }
+    Ok(())
 }
 
 /// fx's `FX_CLOSED`: fx takes no more input.
@@ -44,6 +50,7 @@ pub(super) fn write_loop(
     native: Arc<infx_sys::Runtime>,
     outgoing: std::sync::mpsc::Receiver<Outgoing>,
     inner: Arc<std::sync::OnceLock<Weak<Inner>>>,
+    queued: Arc<AtomicUsize>,
 ) {
     for Outgoing {
         frame,
@@ -51,6 +58,13 @@ pub(super) fn write_loop(
         prompt,
     } in outgoing
     {
+        queued.fetch_sub(1, Ordering::AcqRel);
+        // A request whose caller gave up (dropped it or timed out) before fx
+        // took it is not sent, so it cannot take effect after its caller was
+        // told it failed. A prompt always goes: its cancel follows it.
+        if prompt.is_none() && written.as_ref().is_some_and(|written| written.is_closed()) {
+            continue;
+        }
         let result = write_frame(&native, &frame);
         let closed = matches!(&result, Err(error) if error.code == CLOSED);
         if let (Err(_), Some(id)) = (&result, prompt) {
