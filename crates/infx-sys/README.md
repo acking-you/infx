@@ -17,7 +17,8 @@ inside Cargo's build output directory when needed. `ZIG` selects an existing
 compiler; `INFX_OFFLINE=1` disables compiler downloads. Automatic provisioning
 selects the compiler for Cargo's host, while native compilation uses its target.
 
-`INFX_FX_SOURCE` selects an explicit source checkout for source builds.
+A source build checks that its fx source is the pinned commit.
+`INFX_FX_SOURCE`, an absolute path, selects any other fx source checkout.
 `INFX_FX_LIB_DIR` explicitly links a developer-supplied `libfx_core.a`
 (`fx_core.lib` for MSVC); disable default features with this override to avoid
 fetching the platform crate. Its ABI, target, and CRT must match the application.

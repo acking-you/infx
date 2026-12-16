@@ -27,10 +27,12 @@ The jobs, and the paths that need them (the first match wins):
 - source: the same with fx built from vendor/fx, which takes about a quarter
   of an hour, so it runs only when the source build can change: vendor/ (the
   fx submodule), crates/infx-sys/ (its build script and Zig pin), the Zig
-  pin script, and the smoke scripts it runs;
+  pin script, the smoke scripts it runs, and the script that bundles fx
+  source into the infx-sys package, which the packages job then builds;
 - packages: the packaged crates, checked without Zig: any crate, vendor/fx
   (bundled into infx-sys), the README the infx crate ships, LICENSE, the
-  packaging scripts, and .gitignore (git decides which files a crate ships).
+  packaging scripts, and .gitignore (git decides which files the infx crate,
+  which has no include list, ships).
 
 docs/, AGENTS.md and the registry check's script
 (scripts/verify-registry.py) need nothing; any path not named here runs everything.
@@ -63,9 +65,9 @@ JOBS = ("native", "source", "packages")
 FULL = (".github/", "scripts/ci_scope.py", "Cargo.toml", "Cargo.lock", ".gitmodules", "rust-toolchain", "rust-toolchain.toml")
 INERT = ("docs/", "AGENTS.md", "scripts/verify-registry.py")
 # The source job runs the smoke scripts too.
-SOURCE = ("vendor/", "crates/infx-sys/", "scripts/pin-zig.py", "scripts/smoke-cli.py", "scripts/smoke-examples.py")
+SOURCE = ("vendor/", "crates/infx-sys/", "scripts/bundle-native.py", "scripts/pin-zig.py", "scripts/smoke-cli.py", "scripts/smoke-examples.py")
 RUST = ("crates/", "examples/", "README.md", "LICENSE", "scripts/prepare-native.py")
-PACKAGING = (".gitignore", "scripts/bundle-native.py", "scripts/verify-packages.py", "scripts/test-native-distribution.py")
+PACKAGING = (".gitignore", "scripts/verify-packages.py", "scripts/test-native-distribution.py")
 
 
 def _matches(path: str, patterns: tuple[str, ...]) -> bool:

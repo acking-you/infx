@@ -158,9 +158,10 @@ jobs:
       - run: python scripts/prepare-native.py --all
       - run: python scripts/test-native-distribution.py
       - run: python scripts/bundle-native.py
-      # The full suite also builds the packaged infx-sys from its bundled
-      # fx source, as a crates.io user's build-from-source does.
-      - run: python scripts/verify-packages.py ${{ needs.scope.outputs.full == 'true' && '--source-build' || '' }}
+      # When the source build can change, this also builds the packaged
+      # infx-sys from its bundled fx source, as a crates.io user's
+      # build-from-source does.
+      - run: python scripts/verify-packages.py ${{ needs.scope.outputs.source == 'true' && '--source-build' || '' }}
       - uses: actions/upload-artifact@v4
         with:
           name: verified-crates

@@ -3,6 +3,7 @@
 
 Usage: python3 scripts/verify-packages.py [--source-build]
 """
+import argparse
 import hashlib
 import json
 import os
@@ -124,7 +125,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 def main():
     # --source-build also builds the packaged infx-sys from its bundled fx
     # source, which takes as long as a source build.
-    source_build = "--source-build" in sys.argv[1:]
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--source-build", action="store_true",
+                        help="also build the packaged infx-sys from its bundled fx source")
+    source_build = parser.parse_args().source_build
     # Extracted registry packages must not inherit the repository workspace.
     with tempfile.TemporaryDirectory(prefix="infx-package-verification-") as directory:
         verify(Path(directory), source_build)

@@ -449,7 +449,10 @@ cargo build --no-default-features --features build-from-source
 
 The source feature takes precedence if Cargo feature unification also enables
 `prebuilt`; disable default features to avoid fetching the platform package.
-`INFX_FX_SOURCE` selects an explicit fx source checkout when source building.
+A source build checks that `vendor/fx` (or a package's bundled source) is the
+commit that `crates/infx-sys/native-release.json` pins. `INFX_FX_SOURCE`, an
+absolute path, selects any other fx source checkout, such as unreleased engine
+work.
 `INFX_FX_LIB_DIR` selects an explicit developer-owned static library directory;
 use `--no-default-features` with this override to avoid the prebuilt dependency.
 Its target and C ABI must match the SDK. A library built for another target or

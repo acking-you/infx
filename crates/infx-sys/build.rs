@@ -89,8 +89,9 @@ fn main() {
             revision.len() == 40 && revision.bytes().all(|byte| byte.is_ascii_hexdigit()),
             "invalid fx source revision"
         );
-        // The bundled source and the vendor checkout must be the fx release
-        // the prebuilt libraries come from; INFX_FX_SOURCE may be any fx.
+        // The bundled source and the vendor checkout are the fx release the
+        // prebuilt libraries come from, by commit (uncommitted edits in the
+        // checkout are not seen); INFX_FX_SOURCE may be any fx.
         if custom_source.is_none() {
             let expected: serde_json::Value =
                 serde_json::from_str(include_str!("native-release.json"))
@@ -98,7 +99,8 @@ fn main() {
             assert_eq!(
                 expected["revision"].as_str(),
                 Some(revision.as_str()),
-                "fx source revision differs from native-release.json; update vendor/fx or the pin"
+                "fx source revision differs from native-release.json: run `git submodule update` \
+                 for the pinned fx, or set INFX_FX_SOURCE to an absolute fx path to build another"
             );
         }
         let zig = zig_compiler();
