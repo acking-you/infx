@@ -1,7 +1,7 @@
 use infx::{Error, Harness, Provider, Result, acp};
 use std::{net::SocketAddr, path::PathBuf};
 
-const HELP: &str = "INFX: an embeddable agent harness\n\nUsage:\n  infx acp [OPTIONS]\n  infx run <PROMPT> [OPTIONS]\n  infx acp --connect <ADDRESS> [--token-file <PATH>]\n\nOptions:\n  --workspace <PATH>      Working directory (default: current directory)\n  --state-dir <PATH>      Persistent profile directory (default: temporary)\n  --model <MODEL>         Provider model ID\n  --provider <PROVIDER>   gateway, codex, or grok\n  --base-url <URL>        Responses-compatible provider base URL\n  --api-key-env <NAME>    Read API key from the named environment variable\n  --no-native-tools      Disable built-in tools\n  --no-code-mode         Commands get no fxtool to call the agent's tools\n  --stdio                Serve ACP on stdin/stdout (default without --listen)\n  --listen <ADDRESS>     Also serve ACP over loopback TCP\n  --connect <ADDRESS>    Bridge stdio to an existing listener\n  --token-file <PATH>    Listener token: written by --listen (default:\n                         <state-dir>/acp-<PORT>.token), read by --connect\n                         (default: the INFX_ACP_TOKEN variable)\n  --help                 Print this help\n  --version              Print version and native revision\n";
+const HELP: &str = "INFX: an embeddable agent harness\n\nUsage:\n  infx acp [OPTIONS]\n  infx run <PROMPT> [OPTIONS]\n  infx acp --connect <ADDRESS> [--token-file <PATH>]\n\nOptions:\n  --workspace <PATH>      Working directory (default: current directory)\n  --state-dir <PATH>      Persistent profile directory (default: temporary)\n  --model <MODEL>         Provider model ID\n  --provider <PROVIDER>   gateway, codex, or grok\n  --base-url <URL>        Responses-compatible provider base URL\n  --api-key-env <NAME>    Read API key from the named environment variable\n  --no-native-tools       Disable built-in tools\n  --no-code-mode          Commands get no fxtool to call the agent's tools\n  --stdio                 Serve ACP on stdin/stdout (default without --listen)\n  --listen <ADDRESS>      Also serve ACP over loopback TCP\n  --connect <ADDRESS>     Bridge stdio to an existing listener\n  --token-file <PATH>     Listener token: written by --listen (default:\n                          <state-dir>/acp-<PORT>.token), read by --connect\n                          (default: the INFX_ACP_TOKEN variable)\n  --help                  Print this help\n  --version               Print version and native revision\n";
 
 #[tokio::main]
 async fn main() {
@@ -251,40 +251,54 @@ async fn build(options: &Options) -> Result<Harness> {
     builder.build().await
 }
 
-/// Serves ACP on stdio, a loopback listener, or both, until interrupted.
+/// Serves ACP on stdio, a loopback listener, or both, until interrupted or
+/// until the native engine stops.
 async fn serve(
     harness: &Harness,
     stdio: bool,
     listen: Option<SocketAddr>,
     token_file: Option<PathBuf>,
 ) -> Result<()> {
+    // One listener for the whole run, so no signal falls between two.
+    let interrupted = interrupt();
+    tokio::pin!(interrupted);
     let listener = match listen {
         Some(address) => Some(start_listener(harness, address, token_file).await?),
         None => None,
     };
+    let stopped = async {
+        tokio::select! {
+            result = &mut interrupted => result.map_err(Error::from),
+            () = harness.wait_closed() => Err(Error::Closed),
+        }
+    };
     let result = if stdio || listener.is_none() {
+        tokio::pin!(stopped);
         tokio::select! {
             result = harness.serve_stdio() => match (result, &listener) {
                 // Listener clients keep working after stdio detaches.
                 (Err(error), Some(_)) => {
                     eprintln!("stdio attachment closed: {error}");
-                    interrupt().await.map_err(Error::from)
+                    stopped.await
                 }
-                (Ok(()), Some(_)) => interrupt().await.map_err(Error::from),
+                (Ok(()), Some(_)) => stopped.await,
                 (result, None) => result,
             },
-            result = interrupt() => result.map_err(Error::from),
+            result = &mut stopped => result,
         }
     } else {
-        interrupt().await.map_err(Error::from)
+        stopped.await
     };
-    if let Some((listener, path)) = listener {
-        // The token is useless once the listener is gone. Leave a file that
-        // another listener has since written in its place.
-        let removed = listener.remove_token_file(&path);
-        result.and(listener.shutdown().await).and(removed)
-    } else {
-        result
+    let Some((listener, path)) = listener else {
+        return result;
+    };
+    // The token is useless once the listener is gone. Leave a file that
+    // another listener has since written in its place.
+    let removed = listener.remove_token_file(&path);
+    // A second signal during a slow shutdown ends the CLI at once.
+    tokio::select! {
+        shutdown = listener.shutdown() => result.and(shutdown).and(removed),
+        _ = interrupt() => Err(Error::Invalid("interrupted during shutdown".into())),
     }
 }
 
@@ -322,7 +336,12 @@ async fn prompt_once(harness: &Harness, prompt: String) -> Result<()> {
                 while let Some(event) = events.try_recv()? { print_event(&event)?; }
                 break;
             },
-            result = &mut interrupted => { result?; session.cancel()?; return Err(Error::Invalid("interrupted".into())); },
+            result = &mut interrupted => {
+                result?;
+                // A cancel that cannot be queued still ends the CLI.
+                let _ = session.cancel();
+                return Err(Error::Invalid("interrupted".into()));
+            },
             event = events.recv() => {
                 let event = event?;
                 print_event(&event)?;
