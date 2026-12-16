@@ -417,7 +417,8 @@ async fn a_peers_cancel_request_ends_its_own_prompt() {
             .send(json!({"jsonrpc":"2.0","id":21,"method":"fx/turn/status","params":{"sessionId":session.id()}}))
             .await;
         let status = client.reply(json!(21)).await;
-        assert_ne!(status["result"]["state"], "idle", "{status}");
+        assert_eq!(status["result"]["state"], "running", "{status}");
+        assert_eq!(status["result"]["cancelRequested"], false, "{status}");
         client
             .send(json!({"jsonrpc":"2.0","method":"$/cancel_request","params":{"requestId":20}}))
             .await;

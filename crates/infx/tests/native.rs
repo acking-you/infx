@@ -93,6 +93,15 @@ async fn native_turn_streams_and_isolates_provider_credentials() {
                 .0
                 .contains("Bearer key-b")
         );
+        let listed = a.list_sessions().await.unwrap();
+        assert!(
+            listed["sessions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|listed| listed["sessionId"] == session_a.id()),
+            "{listed}"
+        );
         a.shutdown().await.unwrap();
         b.shutdown().await.unwrap();
     })

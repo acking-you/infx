@@ -109,8 +109,14 @@ impl Builder {
     }
 
     /// Starts a native engine inside this process. Requires a Tokio runtime.
+    ///
+    /// Tools and the client handler run on the runtime this is called on,
+    /// so keep that runtime running for as long as the harness: once it
+    /// stops, fx's calls to them are refused as cancelled. A tool or handler
+    /// that holds the [`Harness`] keeps the engine alive until
+    /// [`Harness::shutdown`].
     pub async fn build(self) -> Result<Harness> {
-        let workspace = self.workspace.canonicalize()?;
+        let workspace = at("workspace", &self.workspace, self.workspace.canonicalize())?;
         if !workspace.is_dir() {
             return Err(Error::Invalid("workspace must be a directory".into()));
         }
@@ -123,8 +129,8 @@ impl Builder {
             .state_dir
             .as_deref()
             .unwrap_or_else(|| temporary.as_ref().unwrap().path());
-        std::fs::create_dir_all(home)?;
-        let home = home.canonicalize()?;
+        at("state directory", home, std::fs::create_dir_all(home))?;
+        let home = at("state directory", home, home.canonicalize())?;
         let specs: Vec<_> = self.tools.iter().map(|tool| tool.spec()).collect();
         let config = self.native_config(&home, &workspace, &specs)?;
         let native = Arc::new(infx_sys::Runtime::new(&config)?);
@@ -152,6 +158,13 @@ impl Builder {
         }
         Ok(serde_json::to_vec(&config)?)
     }
+}
+
+/// Names the directory an I/O error is about.
+fn at<T>(what: &str, path: &Path, result: std::io::Result<T>) -> std::io::Result<T> {
+    result.map_err(|error| {
+        std::io::Error::new(error.kind(), format!("{what} {}: {error}", path.display()))
+    })
 }
 
 /// Starts the writer and reader threads around a new native engine. The

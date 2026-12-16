@@ -33,6 +33,9 @@ pub enum LoginMethod {
 }
 
 impl Harness {
+    /// Starts a new session. fx runs one turn at a time, and a new session
+    /// takes over from the active one, so a turn still running in another
+    /// session ends as cancelled.
     pub async fn session(&self) -> Result<Session> {
         let result = self
             .request(
@@ -49,6 +52,8 @@ impl Harness {
             id,
         })
     }
+    /// Loads a saved session. Like [`Harness::session`], it ends a turn
+    /// still running in another session.
     pub async fn load_session(&self, id: impl Into<String>) -> Result<Session> {
         let id = id.into();
         self.request(
@@ -192,10 +197,11 @@ impl Session {
     pub async fn ask(&self, text: impl Into<String>) -> Result<Answer> {
         let mut events = self.harness.subscribe();
         let (queued, mut started) = tokio::sync::oneshot::channel();
+        let (answered, mut ended) = tokio::sync::oneshot::channel();
         let params = json!({"sessionId":self.id,"prompt":[{"type":"text","text":text.into()}]});
-        let turn = self
-            .harness
-            .request_from("session/prompt", params, None, Some(queued));
+        let turn =
+            self.harness
+                .request_from("session/prompt", params, None, Some(queued), Some(answered));
         tokio::pin!(turn);
         // Events numbered below `start` belong to an earlier turn. Until the
         // prompt is queued the number is unknown, so this session's text
@@ -225,8 +231,12 @@ impl Session {
                         Some(first) => first,
                         None => started.try_recv().map_or(u64::MAX, |queued| queued.sequence),
                     };
+                    // Events from `end` on came after fx's answer, so they
+                    // belong to a later turn.
+                    let end = ended.try_recv().unwrap_or(u64::MAX);
+                    let turn_range = first..end;
                     for (sequence, chunk) in early.drain(..) {
-                        if sequence >= first {
+                        if turn_range.contains(&sequence) {
                             push_text(&mut text, &chunk)?;
                         }
                     }
@@ -234,6 +244,7 @@ impl Session {
                     // nothing more to give; the answer stands.
                     loop {
                         match events.try_recv() {
+                            Ok(Some(event)) if event.sequence >= end => break,
                             Ok(Some(event)) => self.collect_from(first, &mut text, &event)?,
                             Ok(None) | Err(Error::Closed) => break,
                             Err(error) => return Err(error),

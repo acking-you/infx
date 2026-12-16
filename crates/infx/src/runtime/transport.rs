@@ -288,12 +288,18 @@ fn dispatch_request(
         }
         Route::Run { turn_id, handler } => (turn_id, handler),
     };
-    let weak = Arc::downgrade(inner);
     let mut closed = inner.closed.subscribe();
     let tool = params["name"]
         .as_str()
         .and_then(|name| inner.tools.get(name))
         .cloned();
+    // If the runtime drops this task unrun or mid-way (it has shut down),
+    // fx must still get an answer, or the turn waits on it forever.
+    let mut settle = Settle {
+        inner: Arc::downgrade(inner),
+        key,
+        id: Some(id),
+    };
     executor.spawn(async move {
         let work = async move {
             if infx_sys::is_host_tool_method(&method) {
@@ -322,9 +328,28 @@ fn dispatch_request(
             })
         };
         drop(task);
-        let Some(inner) = weak.upgrade() else { return };
-        inner.callbacks.lock().unwrap().running.remove(&key);
-        // A closed harness has no fx left to answer.
+        settle.finish(result);
+    });
+}
+
+/// Ends one of fx's requests to the host: forgets it and answers fx, even
+/// when the task that runs it is dropped before it finishes.
+struct Settle {
+    inner: Weak<Inner>,
+    key: String,
+    /// The request's ID until it is answered.
+    id: Option<Value>,
+}
+
+impl Settle {
+    /// Answers fx with `result`; `None` means the harness closed, so there
+    /// is no fx left to answer.
+    fn finish(&mut self, result: Option<Result<Value>>) {
+        let Some(id) = self.id.take() else { return };
+        let Some(inner) = self.inner.upgrade() else {
+            return;
+        };
+        inner.callbacks.lock().unwrap().running.remove(&self.key);
         if let Some(result) = result {
             if let Err(error) = send(&inner, &reply(id.clone(), result)) {
                 // An oversized host result must settle the native
@@ -332,7 +357,19 @@ fn dispatch_request(
                 let _ = send(&inner, &reply(id, Err(error)));
             }
         }
-    });
+    }
+}
+
+impl Drop for Settle {
+    fn drop(&mut self) {
+        if self.id.is_some() {
+            let closed = self
+                .inner
+                .upgrade()
+                .is_none_or(|inner| *inner.closed.borrow());
+            self.finish((!closed).then(|| Err(cancelled())));
+        }
+    }
 }
 
 fn cancelled() -> Error {
@@ -381,6 +418,9 @@ fn deliver_reply(inner: &Inner, id: u64, message: &mut Value) {
     end_turn(&mut active, &inner.turn_changed, id);
     let waiting = inner.pending.lock().unwrap().remove(&id);
     drop(active);
+    // The reader numbers events and delivers replies in fx's order, so
+    // every event before this reply is numbered below this.
+    let sequence = inner.sequence.load(Ordering::Acquire);
     if let Some(waiting) = waiting {
         let result = if let Some(error) = message.get_mut("error") {
             serde_json::from_value::<RpcError>(error.take())
@@ -389,7 +429,7 @@ fn deliver_reply(inner: &Inner, id: u64, message: &mut Value) {
         } else {
             Ok(message["result"].take())
         };
-        let _ = waiting.send(result);
+        let _ = waiting.send((result, sequence));
     }
 }
 

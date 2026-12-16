@@ -31,7 +31,11 @@ pub(crate) const MAX_FRAME: usize = 8 * 1024 * 1024;
 /// pieces instead of failing, so a reply can be larger than what fx reads.
 pub(crate) const MAX_OUTPUT_FRAME: usize = 64 * 1024 * 1024;
 pub(crate) const MAX_PENDING: usize = 128;
-type Pending = HashMap<u64, oneshot::Sender<Result<Value>>>;
+/// Waiting requests by ID; a reply comes with the sequence number the next
+/// event will get, so every event before it is numbered below it.
+type Pending = HashMap<u64, oneshot::Sender<Reply>>;
+/// fx's reply and the sequence number that follows it.
+type Reply = (Result<Value>, u64);
 
 /// A frame for the writer thread, with a channel for the write's result when
 /// the sender waits for it.
@@ -260,18 +264,21 @@ impl Harness {
     /// times out before fx has taken it is never sent, while one fx has taken
     /// may still take effect.
     pub async fn request(&self, method: &str, params: Value) -> Result<Value> {
-        self.request_from(method, params, None, None).await
+        self.request_from(method, params, None, None, None).await
     }
 
     /// `queued` gets the ID fx knows the request by, and where its events
     /// start, once its frame is queued, or is dropped when the request ends
-    /// before that, so a caller can keep later frames behind it.
+    /// before that, so a caller can keep later frames behind it. `answered`
+    /// gets the sequence number that follows fx's reply: every event
+    /// numbered below it came before the reply.
     pub(crate) async fn request_from(
         &self,
         method: &str,
         params: Value,
         handler: Option<Arc<dyn ClientHandler>>,
         queued: Option<oneshot::Sender<Queued>>,
+        answered: Option<oneshot::Sender<u64>>,
     ) -> Result<Value> {
         if *self.0.closed.borrow() {
             return Err(Error::Closed);
@@ -320,7 +327,11 @@ impl Harness {
         }
         let reply = async {
             write_result.await.unwrap_or(Err(Error::Closed))?;
-            rx.await.map_err(|_| Error::Closed)?
+            let (result, sequence) = rx.await.map_err(|_| Error::Closed)?;
+            if let Some(answered) = answered {
+                let _ = answered.send(sequence);
+            }
+            result
         };
         // A control request's 60 s include the wait for fx to take the frame.
         let result = if guard.turn {
@@ -359,7 +370,7 @@ impl Harness {
     }
 
     /// Gives a new request its ID and the receiver of its reply.
-    fn register(&self) -> Result<(u64, oneshot::Receiver<Result<Value>>)> {
+    fn register(&self) -> Result<(u64, oneshot::Receiver<Reply>)> {
         let id = self.0.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
         let mut pending = self.0.pending.lock().unwrap();
