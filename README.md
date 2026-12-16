@@ -263,12 +263,12 @@ every ACP client supports TCP natively.
 Each listener draws a new random token. `--listen` writes it to `--token-file`,
 by default `acp-<PORT>.token` in the state directory. On Unix only the current
 user can read it; on Windows it takes its folder's permissions, so keep that
-folder private. When the listener stops on Ctrl-C (or, on Unix, SIGTERM or
-SIGHUP), it removes the file unless another listener has since written its own
-token there. `infx acp --connect` reads the token from `--token-file` or
+folder private. When the listener stops on Ctrl-C (or, on Unix, SIGTERM), it
+removes the file unless another listener has since written its own token
+there. `infx acp --connect` reads the token from `--token-file` or
 `INFX_ACP_TOKEN` and takes no other option, since the listener's harness has
-its own. A client that connects
-directly sends this line first, within 3 seconds:
+its own. A client that connects directly sends this line first, within 3
+seconds:
 
 ```json
 {"jsonrpc":"2.0","method":"infx/authenticate","params":{"token":"<token>"}}

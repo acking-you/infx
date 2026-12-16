@@ -70,7 +70,7 @@ struct Options {
     workspace: Option<PathBuf>,
     state: Option<PathBuf>,
     model: Option<String>,
-    provider: Provider,
+    provider: Option<Provider>,
     url: Option<String>,
     /// The variable that holds the API key.
     api_key_env: Option<String>,
@@ -105,7 +105,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Parsed> {
         workspace: None,
         state: None,
         model: None,
-        provider: Provider::Gateway,
+        provider: None,
         url: None,
         api_key_env: None,
         native_tools: true,
@@ -139,7 +139,7 @@ fn set_option(options: &mut Options, flag: &str, value: String) -> Result<()> {
         "--workspace" => options.workspace = Some(PathBuf::from(value)),
         "--state-dir" => options.state = Some(PathBuf::from(value)),
         "--model" => options.model = Some(value),
-        "--provider" => options.provider = parse_provider(&value)?,
+        "--provider" => options.provider = Some(parse_provider(&value)?),
         "--base-url" => options.url = Some(value),
         "--api-key-env" => options.api_key_env = Some(value),
         "--listen" => {
@@ -212,7 +212,7 @@ fn bridges_only(options: &Options) -> bool {
         && workspace.is_none()
         && state.is_none()
         && model.is_none()
-        && *provider == Provider::Gateway
+        && provider.is_none()
         && url.is_none()
         && api_key_env.is_none()
         && *native_tools
@@ -228,7 +228,7 @@ async fn build(options: &Options) -> Result<Harness> {
         None => std::env::current_dir()?,
     };
     let mut builder = Harness::builder(workspace)
-        .provider(options.provider)
+        .provider(options.provider.unwrap_or_default())
         .native_tools(options.native_tools);
     if let Some(path) = &options.state {
         builder = builder.state_dir(path);
@@ -312,6 +312,9 @@ async fn prompt_once(harness: &Harness, prompt: String) -> Result<()> {
     let mut events = harness.subscribe();
     let turn = session.prompt(prompt);
     tokio::pin!(turn);
+    // One listener for the whole turn, so no signal falls between two.
+    let interrupted = interrupt();
+    tokio::pin!(interrupted);
     loop {
         tokio::select! {
             result = &mut turn => {
@@ -319,7 +322,7 @@ async fn prompt_once(harness: &Harness, prompt: String) -> Result<()> {
                 while let Some(event) = events.try_recv()? { print_event(&event)?; }
                 break;
             },
-            result = interrupt() => { result?; session.cancel()?; return Err(Error::Invalid("interrupted".into())); },
+            result = &mut interrupted => { result?; session.cancel()?; return Err(Error::Invalid("interrupted".into())); },
             event = events.recv() => {
                 let event = event?;
                 print_event(&event)?;
@@ -350,17 +353,16 @@ async fn interrupt() -> std::io::Result<()> {
             _ = ctrl_break.recv() => Ok(()),
         }
     }
-    // A service manager's stop or a closed terminal ends the CLI as Ctrl-C
-    // does, so the listener's token file is removed then too.
+    // A service manager's stop ends the CLI as Ctrl-C does, so the
+    // listener's token file is removed then too. SIGHUP keeps its own
+    // handling, so `nohup` still keeps the CLI running.
     #[cfg(not(windows))]
     {
         use tokio::signal::unix::{SignalKind, signal};
         let mut terminate = signal(SignalKind::terminate())?;
-        let mut hangup = signal(SignalKind::hangup())?;
         tokio::select! {
             result = tokio::signal::ctrl_c() => result,
             _ = terminate.recv() => Ok(()),
-            _ = hangup.recv() => Ok(()),
         }
     }
 }
@@ -398,7 +400,7 @@ mod tests {
         );
         assert!(acp.prompt.is_none() && acp.stdio && acp.code_mode == Some(false));
         assert_eq!(acp.listen.unwrap().port(), 0);
-        assert_eq!(acp.provider, Provider::Codex);
+        assert_eq!(acp.provider, Some(Provider::Codex));
         assert_eq!(acp.api_key_env.as_deref(), Some("KEY"));
         let run = options("run hello --no-native-tools --state-dir s");
         assert_eq!(run.prompt.as_deref(), Some("hello"));
@@ -424,6 +426,7 @@ mod tests {
             "acp --connect 127.0.0.1:9 --model m",
             "acp --connect 127.0.0.1:9 --no-code-mode",
             "acp --connect 127.0.0.1:9 --stdio",
+            "acp --connect 127.0.0.1:9 --provider gateway",
             "run hi --connect 127.0.0.1:9",
             "acp --token-file t",
             "run hi --stdio",
