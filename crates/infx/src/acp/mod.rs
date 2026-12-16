@@ -55,6 +55,10 @@ impl Harness {
     /// A TCP client that exits closes its side cleanly, which reads as the
     /// end of its input: its requests keep running, with no time limit,
     /// until they finish or a write to the gone client fails.
+    ///
+    /// A peer that reads so slowly that it misses events (the harness keeps
+    /// the latest 512) is disconnected with [`Error::Lagged`], since its view
+    /// of the turn would have a gap.
     pub async fn serve_acp<R, W>(&self, read: R, write: W) -> Result<()>
     where
         R: AsyncRead + Unpin + Send,
@@ -165,7 +169,9 @@ impl Harness {
             let _ = handler.send(response(id, result)).await;
         });
         // Keep the peer's later messages, such as a cancel, behind this
-        // request's frame, as the peer sent them.
+        // request's frame, as the peer sent them. A prompt sent while a
+        // dropped turn is still ending in fx waits here for it, at most 30
+        // seconds, so a cancel cannot end the old turn in its place.
         let _ = frame_queued.await;
         Ok(())
     }
