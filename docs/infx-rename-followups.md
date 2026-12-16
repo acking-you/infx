@@ -14,9 +14,9 @@
 - The README and notebook guide explain how to keep using an existing
   `.harnel-state` profile with `INFX_STATE_DIR`.
 
-The repository's release lock and submodule pin fx v0.0.11 (revision
-`baa53168`); see **fx v0.0.11 native release** below. The published 0.1.0
-crates still contain fx v0.0.10.
+The repository's release lock and submodule pin fx v0.0.23 (revision
+`d68b2b61`); see **INFX 0.2.0** below. The published 0.1.0 crates still
+contain fx v0.0.10.
 
 ## Publication
 
@@ -107,8 +107,8 @@ record publication as verified in this checklist.
 
 ## fx v0.0.11 native release
 
-The planned native release is staged in the repository; INFX 0.1.1 is not
-published.
+This native release was staged as INFX 0.1.1, which was never published;
+its changes ship in 0.2.0.
 
 - **Native shell failure.** The `-32603 Unexpected` in run 39792712979 was not
   a shell failure. A diagnostic build reproduced it under compile-time CPU
@@ -137,7 +137,18 @@ published.
   `_harnel/tool/call`, and the ACP isolation test covers `_infx/tool/call`.
   The Rust packages are version 0.1.1.
 
-Before publishing 0.1.1, follow **Release procedure** on the exact parent
+## INFX 0.2.0
+
+The Rust packages are version 0.2.0; they are not published. They link fx
+v0.0.23 (revision `d68b2b61`), source builds use Zig 0.17.1, and the release
+adds code mode (`Builder::code_mode`, `Harness::code_mode`,
+`infx --no-code-mode`) and an ACP listener that keeps serving after failed
+accepts, requires a per-listener token, and answers peers whose input ended.
+The token is a breaking change to the ACP wire protocol and to
+`acp::bridge_stdio`, hence the minor version.
+
+Before publishing 0.2.0, follow **Release procedure** on the exact parent
 revision: CI on all five targets, `verify-packages.py`, publication with
 maintainer authorization, then `verify-registry.py` and **Published crate
-verification**.
+verification**. The notebook depends on `infx = "0.2.0"`, so it builds from
+crates.io only after publication; `verify-packages.py` builds it before then.

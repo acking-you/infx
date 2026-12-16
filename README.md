@@ -34,7 +34,7 @@ Add the crate to your application. No repository preparation or Zig installation
 
 ```toml
 [dependencies]
-infx = "0.1.0"
+infx = "0.2.0"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
@@ -125,10 +125,17 @@ applications do not need a protocol adapter.
 
 ## Status and requirements
 
-INFX 0.1.0 is the first release under this name. It contains the native
-runtime integration, Rust SDK, ACP transports, and runnable examples. The API is
-early and may change in future 0.x releases. Use `infx = "0.1.0"` in a Rust
-application, or install the CLI with `cargo install infx --locked`.
+INFX 0.2.0 links fx v0.0.23. It adds code mode and an ACP listener that
+requires a token, alongside the native runtime integration, Rust SDK, ACP
+transports, and runnable examples. The API is early and may change in future
+0.x releases. Use `infx = "0.2.0"` in a Rust application, or install the CLI
+with `cargo install infx --locked`.
+
+Upgrading from 0.1 breaks two things. A client that connects to an ACP listener
+must first send the listener's token (see
+[ACP and SDK share live state](#acp-and-sdk-share-live-state)), and
+`acp::bridge_stdio` takes that token as a second argument. `infx acp --connect`
+sends it from `--token-file` or `INFX_ACP_TOKEN`.
 
 Default builds require Rust 1.85 or newer and the platform linker. They use
 precompiled static libraries from **fx v0.0.23**, selected by Cargo's target.
