@@ -264,10 +264,10 @@ impl Listener {
             _ => Ok(()),
         }
     }
-    /// Stops accepting and ends every attachment. Their requests have been
-    /// answered when this returns, and a turn a peer started has been told
-    /// to cancel. Such a turn may still be draining: a new prompt waits for
-    /// it to end (up to 30 seconds) rather than being refused.
+    /// Stops accepting and ends every attachment. Their requests have ended
+    /// when this returns, unanswered, and a turn a peer started has been
+    /// told to cancel. Such a turn may still be draining: a new prompt waits
+    /// for it to end (up to 30 seconds) rather than being refused.
     pub async fn shutdown(mut self) -> Result<()> {
         if let Some(stop) = self.stop.take() {
             let _ = stop.send(());

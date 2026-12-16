@@ -136,9 +136,9 @@ pub(crate) struct Inner {
     handler: Arc<dyn ClientHandler>,
     active: Mutex<Option<Active>>,
     turn_changed: watch::Sender<u64>,
-    /// Prompts listed from the start of `request_from` until they are
-    /// queued, by id, with their session and whether a cancel for that
-    /// session came meanwhile, while they wait for the turn slot or after.
+    /// Prompts listed in `request_from` until they are queued, by id, with
+    /// their session and whether a cancel for that session came meanwhile,
+    /// while they waited for the turn slot or after.
     waiting: Mutex<HashMap<u64, Waiting>>,
     /// Wakes the prompts in `waiting` when one of them is cancelled.
     cancelled: Notify,
@@ -166,7 +166,8 @@ impl Inner {
 }
 
 /// Lists a prompt in `Inner::waiting` until it is queued, so a cancel that
-/// comes while it waits for the turn slot, or before it is written, is seen.
+/// comes while it waits for the turn slot, or before it is queued, is seen.
+/// A later cancel is queued behind the prompt.
 struct WaitingGuard<'a> {
     inner: &'a Inner,
     id: u64,

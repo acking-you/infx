@@ -145,7 +145,8 @@ adds code mode (`Builder::code_mode`, `Harness::code_mode`,
 `infx --no-code-mode`) and an ACP listener that keeps serving after failed
 accepts, requires a per-listener token, and answers peers whose input ended.
 The token is a breaking change to the ACP wire protocol and to
-`acp::bridge_stdio`, hence the minor version.
+`acp::bridge_stdio`, hence the minor version. `infx acp --connect` also refuses
+options other than `--token-file`, which 0.1 accepted and ignored.
 
 Before publishing 0.2.0, follow **Release procedure** on the exact parent
 revision: CI on all five targets, `verify-packages.py`, publication with

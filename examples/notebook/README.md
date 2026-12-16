@@ -48,12 +48,16 @@ cargo run -- notes "Compare the launch and support notes."
 
 While the turn runs, an ACP client can initialize and attach to the printed
 session ID through the listener. The application also prints
-`ACP token file: <PATH>`, the private file that holds the listener's token;
-every connection must send that token first. A stdio client can use
+`ACP token file: <PATH>`, the file that holds the listener's token; every
+connection must send that token first. On Unix only the current user can read
+it. On Windows it takes its folder's permissions, so set `INFX_STATE_DIR` to a
+folder only you can read if the notes folder is shared or synced. A stdio client can use
 `infx acp --connect 127.0.0.1:7788 --token-file <PATH>`. The listener closes,
 and the token file is removed, when the answer finishes. A notebook stopped
 mid-answer, for example with Ctrl-C, leaves the file behind; the token in it no
-longer opens anything, and a later answer on the same port replaces it.
+longer opens anything. A later answer on the same fixed port replaces it; with
+port 0 each stopped run leaves its own `acp-<PORT>.token`, so remove those by
+hand.
 It grants trusted local clients control of the same engine. Do not create a
 second session if you intend to observe the SDK's current session.
 

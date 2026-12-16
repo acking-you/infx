@@ -131,11 +131,13 @@ transports, and runnable examples. The API is early and may change in future
 0.x releases. Use `infx = "0.2.0"` in a Rust application, or install the CLI
 with `cargo install infx --locked`.
 
-Upgrading from 0.1 breaks two things. A client that connects to an ACP listener
-must first send the listener's token (see
+Upgrading from 0.1 breaks three things. A client that connects to an ACP
+listener must first send the listener's token (see
 [ACP and SDK share live state](#acp-and-sdk-share-live-state)), and
 `acp::bridge_stdio` takes that token as a second argument. `infx acp --connect`
-sends it from `--token-file` or `INFX_ACP_TOKEN`.
+sends it from `--token-file` or `INFX_ACP_TOKEN`, and now refuses every other
+option, such as `--stdio` or `--workspace`, which 0.1 accepted and ignored;
+remove them from a client's command line.
 
 Two behaviors change as well. Commands the agent runs now get `fxtool` by
 default; turn code mode off with `Builder::code_mode(false)` or

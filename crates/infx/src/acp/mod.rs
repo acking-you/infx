@@ -72,9 +72,9 @@ impl Harness {
     }
 
     /// Serves an attachment as [`serve_acp`](Self::serve_acp) does until
-    /// `stop` resolves, then cancels its requests and waits for their
-    /// answers. A turn one of them started is cancelled but may still be
-    /// draining when this returns.
+    /// `stop` resolves, then ends its requests without answering them. A
+    /// turn one of them started is told to cancel but may still be draining
+    /// when this returns.
     pub(crate) async fn serve_acp_until<R, W>(
         &self,
         read: R,
