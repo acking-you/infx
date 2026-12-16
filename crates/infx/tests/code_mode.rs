@@ -152,3 +152,79 @@ async fn turning_code_mode_off_on_a_running_harness_takes_fxtool_away() {
         .await
         .expect("code mode toggle turn timed out");
 }
+
+/// An application tool that answers after `delay`.
+struct SlowLookup(Duration);
+impl Tool for SlowLookup {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: "slow_lookup".into(),
+            description: "Read inventory slowly".into(),
+            parameters: json!({"type":"object","properties":{},"additionalProperties":false}),
+            read_only: true,
+        }
+    }
+    fn execute(&self, _: ToolCall) -> BoxFuture<'_, Result<ToolOutput>> {
+        Box::pin(async move {
+            tokio::time::sleep(self.0).await;
+            Ok(ToolOutput::text("inventory=7"))
+        })
+    }
+}
+
+/// A command's `fxtool` call belongs to the command, not to the turn that
+/// started it: a call still running when that turn ends gets its answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_command_that_outlives_its_turn_gets_its_tool_answer() {
+    tokio::time::timeout(Duration::from_secs(60), async {
+        let model = support::Model::start(move |_, body| {
+            if body["tools"].to_string().contains("permission_decision") {
+                support::tool(
+                    "permission_decision",
+                    json!({"risk":"low","decision":"clear","rationale":"explicit test request"}),
+                )
+            } else if shell_output(body).is_some() {
+                support::text("started")
+            } else {
+                support::tool(
+                    "exec_command",
+                    json!({
+                        "cmd": "fxtool slow_lookup '{}' > lookup.txt; echo rc=$? >> lookup.txt",
+                        "login": false,
+                        "yield_time_ms": 300,
+                    }),
+                )
+            }
+        })
+        .await;
+        let workspace = tempfile::tempdir().unwrap();
+        let harness = Harness::builder(workspace.path())
+            .tool(SlowLookup(Duration::from_secs(3)))
+            .model("openai/gpt-5")
+            .base_url(&model.url)
+            .api_key("test-key")
+            .build()
+            .await
+            .unwrap();
+        let session = harness.session().await.unwrap();
+        let answer = session
+            .ask("Start the slow lookup in the background")
+            .await
+            .unwrap();
+        assert!(answer.text.contains("started"), "{}", answer.text);
+        let output = workspace.path().join("lookup.txt");
+        let mut seen = String::new();
+        for _ in 0..200 {
+            seen = std::fs::read_to_string(&output).unwrap_or_default();
+            if seen.contains("rc=") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(seen.contains("inventory=7"), "{seen:?}");
+        assert!(seen.contains("rc=0"), "{seen:?}");
+        harness.shutdown().await.unwrap();
+    })
+    .await
+    .expect("background command turn timed out");
+}

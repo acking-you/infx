@@ -149,16 +149,30 @@ pub(super) fn read_loop(
     }
 }
 
+/// Whether `method` with `params` is a host tool call that a command made
+/// through `fxtool`. fx names such a call's id `fxtool-<n>`; a model's own
+/// calls carry the provider's id.
+fn is_command_tool_call(method: &str, params: &Value) -> bool {
+    infx_sys::is_host_tool_method(method)
+        && params["toolCallId"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("fxtool-"))
+}
+
 fn dispatch(inner: &Arc<Inner>, mut message: Value, executor: &tokio::runtime::Handle) {
     if let Some(method) = message["method"].as_str().map(str::to_owned) {
         let params = message["params"].take();
         if let Some(id) = message.get("id").cloned() {
             let mut turn_changed = inner.turn_changed.subscribe();
+            // A command's `fxtool` call belongs to the command, which can
+            // outlive its turn: fx neither refuses nor cancels it with the
+            // turn, so it is not tied to one here either.
+            let from_command = is_command_tool_call(&method, &params);
             // One look at the slot: whether the turn is ending, which turn a
             // callback belongs to, and its handler must agree.
             let (turn_id, handler) = {
                 let active = inner.active.lock().unwrap();
-                if active.as_ref().is_some_and(|turn| turn.draining) {
+                if !from_command && active.as_ref().is_some_and(|turn| turn.draining) {
                     drop(active);
                     // The host dropped this turn; answer at once so fx can end it.
                     let _ = send(
@@ -167,7 +181,11 @@ fn dispatch(inner: &Arc<Inner>, mut message: Value, executor: &tokio::runtime::H
                     );
                     return;
                 }
-                let turn_id = *turn_changed.borrow_and_update();
+                let turn_id = if from_command {
+                    0
+                } else {
+                    *turn_changed.borrow_and_update()
+                };
                 let handler = active
                     .as_ref()
                     .map(|turn| turn.handler.clone())
@@ -193,7 +211,11 @@ fn dispatch(inner: &Arc<Inner>, mut message: Value, executor: &tokio::runtime::H
                 let mut task = AbortTask(tokio::spawn(work));
                 let result = tokio::select! {
                     _ = closed.wait_for(|done| *done) => return,
-                    _ = turn_changed.wait_for(|current| *current != turn_id), if turn_id != 0 => return,
+                    // fx has given up on the turn's requests, so this answer
+                    // is only a guard against waiting on one forever.
+                    _ = turn_changed.wait_for(|current| *current != turn_id), if turn_id != 0 => {
+                        Err(Error::Rpc(RpcError { code: -32800, message: "the prompt was cancelled".into(), data: None }))
+                    }
                     result = tokio::time::timeout(Duration::from_secs(300), &mut task.0) => match result {
                         Ok(Ok(result)) => result,
                         Ok(Err(_)) => Err(Error::Invalid("host callback panicked".into())),
