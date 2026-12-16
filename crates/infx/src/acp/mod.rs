@@ -90,7 +90,12 @@ impl Harness {
         tasks.abort_all();
         while tasks.join_next().await.is_some() {}
         peer.close();
-        result
+        match result {
+            // The writer can see the harness close before the closed signal
+            // does; either way the attachment ended cleanly.
+            Err(Error::Closed) if *self.closed().borrow() => Ok(()),
+            result => result,
+        }
     }
 
     pub async fn serve_stdio(&self) -> Result<()> {
@@ -136,7 +141,12 @@ impl Harness {
                     let call = Call { id, method, params };
                     self.answer(peer, tasks, &mut initialized, call).await?;
                 }
-                None if initialized => self.notify(&method, params)?,
+                None if initialized => match self.notify(&method, params) {
+                    // A notification has no reply to carry the refusal; a
+                    // busy engine is no reason to drop the peer.
+                    Err(Error::Busy) => {}
+                    result => result?,
+                },
                 None => {}
             }
         }

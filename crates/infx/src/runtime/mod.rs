@@ -106,6 +106,9 @@ const DRAIN_WAIT: Duration = Duration::from_secs(30);
 /// Frames the writer may hold before a notification is refused as busy.
 /// Requests are bounded by `MAX_PENDING` and replies by fx's own limits.
 const MAX_QUEUED: usize = 1024;
+/// A `session/cancel` gets room beyond `MAX_QUEUED`, so a busy queue does
+/// not keep a turn from being cancelled.
+const MAX_QUEUED_CANCELS: usize = 2 * MAX_QUEUED;
 
 struct Waiting {
     session_id: String,
@@ -347,15 +350,22 @@ impl Harness {
     /// frames, not that fx has read it yet.
     ///
     /// A notification is refused as busy while fx has not taken many earlier
-    /// frames, so a peer cannot grow the queue without bound.
+    /// frames, so a peer cannot grow the queue without bound; a
+    /// `session/cancel` has more room than others.
     pub fn notify(&self, method: &str, params: Value) -> Result<()> {
-        if self.0.queued.load(Ordering::Acquire) >= MAX_QUEUED {
-            return Err(Error::Busy);
-        }
-        if method == "session/cancel" {
+        let cancel = method == "session/cancel";
+        if cancel {
             if let Some(session_id) = params["sessionId"].as_str() {
                 self.0.cancel_waiting(session_id);
             }
+        }
+        let limit = if cancel {
+            MAX_QUEUED_CANCELS
+        } else {
+            MAX_QUEUED
+        };
+        if self.0.queued.load(Ordering::Acquire) >= limit {
+            return Err(Error::Busy);
         }
         send(
             &self.0,
