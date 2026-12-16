@@ -403,9 +403,10 @@ On Windows, fx runs commands in Git Bash, which rewrites arguments that look
 like paths; pass a tool's arguments on standard input there
 (`echo '{"sku":"demo"}' | fxtool lookup_inventory -`). One process runs one fx
 tool bridge for all its harnesses, and on Linux and macOS the bridge normally
-uses the `fxtool` in the cache folder of the harness whose command started it:
-`$XDG_CACHE_HOME/fx` when that is an absolute path, otherwise a folder in that
-harness's state directory. A process that runs several harnesses with
+uses the `fxtool` in the cache folder of the harness whose command first
+started it, for as long as that folder exists: `$XDG_CACHE_HOME/fx` when that
+is an absolute path, otherwise a folder in that harness's state directory. A
+process that runs several harnesses with
 temporary state directories should set `XDG_CACHE_HOME`, in its own
 environment or with `.env(...)`, so commands do not lose `fxtool` when the
 harness that started the bridge shuts down.

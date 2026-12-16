@@ -33,11 +33,13 @@ impl Tool for Lookup {
     }
 }
 
-/// A harness builder whose fx keeps `fxtool` in one cache folder for the
-/// whole test process. fx's tool bridge is one per process and otherwise
-/// uses the `fxtool` under the home, the temporary state directory, of the
-/// harness that started it, which goes when that harness shuts down.
-fn builder(workspace: &std::path::Path) -> infx::Builder {
+/// A harness builder whose fx keeps `fxtool` in one folder for the whole
+/// test process: this cache folder, or, where fx does not trust it, another
+/// folder of its own that no harness removes. fx's tool bridge is one per
+/// process and otherwise uses the `fxtool` under the home, the temporary
+/// state directory, of the harness that first started it, which goes when
+/// that harness shuts down.
+fn cached_builder(workspace: &std::path::Path) -> infx::Builder {
     Harness::builder(workspace).env(
         "XDG_CACHE_HOME",
         concat!(env!("CARGO_TARGET_TMPDIR"), "/cache"),
@@ -89,7 +91,7 @@ async fn a_command_calls_an_application_tool_through_fxtool() {
                 .await;
         let count = Arc::new(AtomicUsize::new(0));
         let workspace = tempfile::tempdir().unwrap();
-        let harness = builder(workspace.path())
+        let harness = cached_builder(workspace.path())
             .tool(Lookup(count.clone()))
             .model("openai/gpt-5")
             .base_url(&model.url)
@@ -125,7 +127,7 @@ async fn expect_no_fxtool(off_at_build: bool) {
     )
     .await;
     let workspace = tempfile::tempdir().unwrap();
-    let mut builder = builder(workspace.path())
+    let mut builder = cached_builder(workspace.path())
         .model("openai/gpt-5")
         .base_url(&model.url)
         .api_key("test-key");
@@ -209,7 +211,7 @@ async fn a_command_that_outlives_its_turn_gets_its_tool_answer() {
         })
         .await;
         let workspace = tempfile::tempdir().unwrap();
-        let harness = builder(workspace.path())
+        let harness = cached_builder(workspace.path())
             .tool(SlowLookup(Duration::from_secs(3)))
             .model("openai/gpt-5")
             .base_url(&model.url)
@@ -252,7 +254,6 @@ fn last_prompt(body: &Value) -> String {
 /// One process runs one tool bridge for all its harnesses. With a cache
 /// folder set, a harness whose temporary state directory is gone does not
 /// take `fxtool` from the others.
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn fxtool_outlives_another_temporary_harness() {
     tokio::time::timeout(Duration::from_secs(60), async {
@@ -283,7 +284,7 @@ async fn fxtool_outlives_another_temporary_harness() {
         .await;
         let calls = Arc::new(AtomicUsize::new(0));
         let start = |workspace: &std::path::Path| {
-            builder(workspace)
+            cached_builder(workspace)
                 .tool(Lookup(calls.clone()))
                 .model("openai/gpt-5")
                 .base_url(&model.url)
