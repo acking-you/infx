@@ -368,18 +368,16 @@ impl Harness {
                 self.0.cancel_waiting(session_id);
             }
         }
+        if *self.0.closed.borrow() {
+            return Err(Error::Closed);
+        }
         let limit = if cancel {
             MAX_QUEUED_CANCELS
         } else {
             MAX_QUEUED
         };
         if self.0.queued.load(Ordering::Acquire) >= limit {
-            // A queue that is full because fx has stopped is closed, not busy.
-            return Err(if *self.0.closed.borrow() {
-                Error::Closed
-            } else {
-                Error::Busy
-            });
+            return Err(Error::Busy);
         }
         send(
             &self.0,
