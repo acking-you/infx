@@ -175,9 +175,9 @@ fn parse_provider(value: &str) -> Result<Provider> {
 
 /// Refuses options that do not go together.
 fn check(options: &Options) -> Result<()> {
-    if options.connect.is_some() && (options.prompt.is_some() || options.listen.is_some()) {
+    if options.connect.is_some() && !bridges_only(options) {
         return Err(Error::Invalid(
-            "--connect requires acp without --listen".into(),
+            "--connect takes only --token-file: the listener's harness has its own options".into(),
         ));
     }
     if options.connect.is_none() && options.token_file.is_some() && options.listen.is_none() {
@@ -189,6 +189,36 @@ fn check(options: &Options) -> Result<()> {
         return Err(Error::Invalid("transport options require acp".into()));
     }
     Ok(())
+}
+
+/// Whether the options set nothing but what `--connect` uses.
+fn bridges_only(options: &Options) -> bool {
+    let Options {
+        prompt,
+        workspace,
+        state,
+        model,
+        provider,
+        url,
+        api_key_env,
+        native_tools,
+        code_mode,
+        stdio,
+        listen,
+        connect: _,
+        token_file: _,
+    } = options;
+    prompt.is_none()
+        && workspace.is_none()
+        && state.is_none()
+        && model.is_none()
+        && *provider == Provider::Gateway
+        && url.is_none()
+        && api_key_env.is_none()
+        && *native_tools
+        && code_mode.is_none()
+        && !*stdio
+        && listen.is_none()
 }
 
 /// Builds the harness the options describe.
@@ -320,8 +350,19 @@ async fn interrupt() -> std::io::Result<()> {
             _ = ctrl_break.recv() => Ok(()),
         }
     }
+    // A service manager's stop or a closed terminal ends the CLI as Ctrl-C
+    // does, so the listener's token file is removed then too.
     #[cfg(not(windows))]
-    tokio::signal::ctrl_c().await
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut terminate = signal(SignalKind::terminate())?;
+        let mut hangup = signal(SignalKind::hangup())?;
+        tokio::select! {
+            result = tokio::signal::ctrl_c() => result,
+            _ = terminate.recv() => Ok(()),
+            _ = hangup.recv() => Ok(()),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -380,6 +421,9 @@ mod tests {
             "acp --listen nowhere",
             "acp --frobnicate x",
             "acp --connect 127.0.0.1:9 --listen 127.0.0.1:0",
+            "acp --connect 127.0.0.1:9 --model m",
+            "acp --connect 127.0.0.1:9 --no-code-mode",
+            "acp --connect 127.0.0.1:9 --stdio",
             "run hi --connect 127.0.0.1:9",
             "acp --token-file t",
             "run hi --stdio",
