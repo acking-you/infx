@@ -139,10 +139,14 @@ sends it from `--token-file` or `INFX_ACP_TOKEN`, and now refuses the harness
 options, such as `--stdio` or `--workspace`, which 0.1 ignored there; remove
 them from a client's command line.
 
-Two behaviors change as well. Commands the agent runs now get `fxtool` by
+Some behaviors change as well. Commands the agent runs now get `fxtool` by
 default; turn code mode off with `Builder::code_mode(false)` or
 `infx --no-code-mode`. fx v0.0.23 saves new sessions in its v2 store
-(`.fx/sessions/v2/`); sessions saved by 0.1 are still listed and loaded.
+(`.fx/sessions/v2/`); sessions saved by 0.1 are still listed and loaded. A
+prompt sent while another turn runs fails with the new `Error::TurnActive`
+rather than `Error::Busy`, which now means only that too many requests wait.
+fx's `$/cancel_request` for one of its requests to the host now ends that
+request's handler future instead of arriving as an `Event`.
 
 Default builds require Rust 1.85 or newer and the platform linker. They use
 precompiled static libraries from **fx v0.0.23**, selected by Cargo's target.

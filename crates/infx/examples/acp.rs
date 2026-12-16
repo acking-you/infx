@@ -27,6 +27,10 @@ async fn run() -> Result<()> {
     let harness = common::builder()?.build().await?;
     let result = async {
         let session = harness.session().await?;
+        // Listen for Ctrl-C before the token file exists, so a failure here
+        // cannot leave the file behind.
+        let interrupted = common::interrupt()?;
+        tokio::pin!(interrupted);
         let listener = harness.listen(address).await?;
         // Listener clients send this token first. Hand it over privately.
         let port = listener.local_addr().port();
@@ -41,8 +45,6 @@ async fn run() -> Result<()> {
         eprintln!("SDK session: {}", session.id());
         let stdio = harness.serve_stdio();
         tokio::pin!(stdio);
-        let interrupted = common::interrupt()?;
-        tokio::pin!(interrupted);
         let mut stdio_open = true;
         let result = loop {
             tokio::select! {
