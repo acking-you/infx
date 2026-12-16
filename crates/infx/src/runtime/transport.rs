@@ -157,9 +157,12 @@ pub(super) fn read_loop(
         }
     }
     native.close();
-    // fx closes its output only once its server has returned, after it has
-    // closed the session, stopped its processes and closed its stores, so
-    // nothing of fx's still has a file open in the directory.
+    // Read on to the end of fx's output, which a bad frame or a dropped
+    // harness above left unread. fx closes its output only once its server
+    // has returned, after it has closed the session, stopped its processes
+    // and closed its stores, so nothing of fx's has a file open in the
+    // directory after that.
+    while matches!(native.read(&mut buffer), Ok(count) if count > 0) {}
     drop(temporary);
     if let Some(inner) = weak.upgrade() {
         inner.pending.lock().unwrap().clear();
