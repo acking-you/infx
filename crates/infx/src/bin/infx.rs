@@ -60,6 +60,9 @@ async fn run() -> Result<()> {
     // Shutting down can take a while; a signal meanwhile ends the CLI at
     // once, as Ctrl-C would without a handler.
     tokio::select! {
+        // `finish` first: its first poll removes the token file, even when
+        // a signal is already waiting.
+        biased;
         result = finish(&harness, result, listener) => result,
         () = interrupts.next() => Err(Error::Invalid("interrupted during shutdown".into())),
     }
