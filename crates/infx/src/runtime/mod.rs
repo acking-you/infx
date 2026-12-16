@@ -424,8 +424,8 @@ impl Harness {
     /// frames, not that fx has read it yet.
     ///
     /// A notification is refused as busy while fx has not taken many earlier
-    /// frames, so a peer cannot grow the queue without bound; a
-    /// `session/cancel` has more room than others.
+    /// frames, so a peer cannot grow the queue without bound; a cancel,
+    /// `session/cancel` or `$/cancel_request`, has more room than others.
     pub fn notify(&self, method: &str, params: Value) -> Result<()> {
         let cancel = method == "session/cancel";
         // A cancel holds this lock until its frame is queued, so a prompt of

@@ -21,12 +21,17 @@ async fn main() {
 
 async fn run() -> Result<()> {
     let options = match parse(std::env::args().skip(1))? {
+        // A closed stdout, as under `| head`, is not worth a panic or an
+        // error here.
         Parsed::Help => {
-            print!("{HELP}");
+            use std::io::Write;
+            let _ = write!(std::io::stdout().lock(), "{HELP}");
             return Ok(());
         }
         Parsed::Version => {
-            println!(
+            use std::io::Write;
+            let _ = writeln!(
+                std::io::stdout().lock(),
                 "infx {} (fx {})",
                 env!("CARGO_PKG_VERSION"),
                 infx_sys::revision()

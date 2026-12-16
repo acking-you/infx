@@ -245,7 +245,7 @@ impl Session {
                     let event = event?;
                     match start {
                         Some(first) => self.collect_from(first, &mut text, &event)?,
-                        None => if let Some(chunk) = self.chunk(&event) {
+                        None => if let Some(chunk) = self.chunk(&event).filter(|chunk| !chunk.is_empty()) {
                             early_bytes += chunk.len();
                             early.push_back((event.sequence, chunk.to_owned()));
                             while early_bytes > MAX_ANSWER {
