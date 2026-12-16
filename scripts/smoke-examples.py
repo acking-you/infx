@@ -167,6 +167,23 @@ async def acp(binary, root, environment):
             await process.wait()
 
 
+async def acp_interrupt_with_open_input(binary, root, environment):
+    # Ctrl-C must end the example even while its stdin read is still blocked.
+    process = await asyncio.create_subprocess_exec(
+        str(binary), cwd=root, env={**environment, "INFX_LISTEN": "127.0.0.1:0"},
+        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE, **process_options())
+    try:
+        for _ in range(3):
+            assert (await asyncio.wait_for(process.stderr.readline(), 15)).strip()
+        interrupt(process)
+        assert await asyncio.wait_for(process.wait(), 15) == 0
+    finally:
+        if process.returncode is None:
+            process.kill()
+            await process.wait()
+
+
 def examples(directory, root, environment, server):
     suffix = ".exe" if os.name == "nt" else ""
     binary = lambda name: directory / (name + suffix)
@@ -199,6 +216,7 @@ def examples(directory, root, environment, server):
             stdout, stderr = process.communicate(timeout=15)
             print("Stream cancellation diagnostics:", stdout, stderr, flush=True)
     asyncio.run(acp(binary("acp"), root, environment))
+    asyncio.run(acp_interrupt_with_open_input(binary("acp"), root, environment))
     print("Examples passed: answer, streaming, cancellation, Rust tool, provider, saved-session resume, shared SDK/ACP.")
 
 

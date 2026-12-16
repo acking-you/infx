@@ -4,7 +4,22 @@ mod common;
 use infx::{Error, Result};
 
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn main() {
+    let code = match run().await {
+        Ok(()) => 0,
+        Err(error) => {
+            eprintln!("acp: {error}");
+            1
+        }
+    };
+    // Exit here: a blocked stdin read would otherwise keep the runtime, and
+    // the process, alive after Ctrl-C has shut everything down.
+    use std::io::Write;
+    let _ = std::io::stdout().flush();
+    std::process::exit(code);
+}
+
+async fn run() -> Result<()> {
     let address = std::env::var("INFX_LISTEN")
         .unwrap_or_else(|_| "127.0.0.1:7788".into())
         .parse()
