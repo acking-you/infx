@@ -56,7 +56,7 @@ pub(super) fn write_loop(
         frame,
         written,
         prompt,
-    } in outgoing
+    } in outgoing.iter()
     {
         queued.fetch_sub(1, Ordering::AcqRel);
         // A request whose caller gave up (dropped it or timed out) before fx
@@ -88,10 +88,13 @@ pub(super) fn write_loop(
             let _ = written.send(result.map_err(Error::from));
         }
         if closed {
-            // Dropping the receiver makes every later send fail as closed.
             break;
         }
     }
+    // Frames still waiting are never written; uncount them. Dropping the
+    // receiver then makes every later send fail as closed.
+    let left = outgoing.try_iter().count();
+    queued.fetch_sub(left, Ordering::AcqRel);
 }
 
 /// fx's `FX_BACKPRESSURE`: its input queue has no room for the frame yet.

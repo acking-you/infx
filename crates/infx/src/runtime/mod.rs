@@ -216,6 +216,11 @@ impl Harness {
     pub(crate) fn closed(&self) -> watch::Receiver<bool> {
         self.0.closed.subscribe()
     }
+    /// Resolves once the native engine has stopped, whether it exited by
+    /// itself or through [`shutdown`](Self::shutdown).
+    pub async fn wait_closed(&self) {
+        let _ = self.closed().wait_for(|closed| *closed).await;
+    }
 
     /// Calls any fx ACP control method. Parameters and replies retain the native
     /// protocol shape, so new native capabilities do not require a Rust release.
@@ -239,15 +244,7 @@ impl Harness {
         if *self.0.closed.borrow() {
             return Err(Error::Closed);
         }
-        let id = self.0.next_id.fetch_add(1, Ordering::Relaxed);
-        let (tx, rx) = oneshot::channel();
-        {
-            let mut pending = self.0.pending.lock().unwrap();
-            if pending.len() >= MAX_PENDING {
-                return Err(Error::Busy);
-            }
-            pending.insert(id, tx);
-        }
+        let (id, rx) = self.register()?;
         let mut guard = RequestGuard {
             inner: &self.0,
             id,
@@ -291,6 +288,18 @@ impl Harness {
         // A prompt whose write failed or that fx answered needs no cancel.
         guard.complete = true;
         result
+    }
+
+    /// Gives a new request its ID and the receiver of its reply.
+    fn register(&self) -> Result<(u64, oneshot::Receiver<Result<Value>>)> {
+        let id = self.0.next_id.fetch_add(1, Ordering::Relaxed);
+        let (tx, rx) = oneshot::channel();
+        let mut pending = self.0.pending.lock().unwrap();
+        if pending.len() >= MAX_PENDING {
+            return Err(Error::Busy);
+        }
+        pending.insert(id, tx);
+        Ok((id, rx))
     }
 
     /// Takes the turn slot for prompt `id`. A prompt dropped just before is
@@ -365,7 +374,12 @@ impl Harness {
             MAX_QUEUED
         };
         if self.0.queued.load(Ordering::Acquire) >= limit {
-            return Err(Error::Busy);
+            // A queue that is full because fx has stopped is closed, not busy.
+            return Err(if *self.0.closed.borrow() {
+                Error::Closed
+            } else {
+                Error::Busy
+            });
         }
         send(
             &self.0,
