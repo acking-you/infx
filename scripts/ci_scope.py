@@ -169,7 +169,7 @@ def find_base(event_name: str, event: dict, repository: str, branch: str, head: 
         return sha, "the pull request's base"
     try:
         green = last_green(repository, branch, head)
-    except (OSError, ValueError, urllib.error.URLError) as error:
+    except (OSError, ValueError, urllib.error.URLError, http.client.HTTPException) as error:
         print(f"Cannot list earlier CI runs ({error}); diffing against {DEFAULT_BRANCH}.", file=sys.stderr)
         green = None
     if green:
