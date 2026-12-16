@@ -401,10 +401,14 @@ turn it off; left unset, the state directory's `code_mode` setting decides.
 Code mode needs `exec_command`, so it does not apply with `.native_tools(false)`.
 On Windows, fx runs commands in Git Bash, which rewrites arguments that look
 like paths; pass a tool's arguments on standard input there
-(`echo '{"sku":"demo"}' | fxtool lookup_inventory -`). On Linux and macOS, fx
-keeps `fxtool` in the user's cache folder (`$XDG_CACHE_HOME/fx`,
-`~/.cache/fx` or `~/Library/Caches/fx`), also for a temporary state
-directory, since one process's harnesses share it.
+(`echo '{"sku":"demo"}' | fxtool lookup_inventory -`). One process runs one fx
+tool bridge for all its harnesses, and on Linux and macOS the bridge normally
+uses the `fxtool` in the cache folder of the harness whose command started it:
+`$XDG_CACHE_HOME/fx` when that is an absolute path, otherwise a folder in that
+harness's state directory. A process that
+runs several harnesses with temporary state directories should set
+`XDG_CACHE_HOME`, in its own environment or with `.env(...)`, so commands do
+not lose `fxtool` when the harness that started the bridge shuts down.
 
 Tools must validate their own arguments. A JSON schema describes model input
 but does not replace application validation. Cancelling a turn drops outstanding
