@@ -109,7 +109,15 @@ impl Drop for ReplyGuard<'_> {
         if abandoned {
             let cancel =
                 json!({"jsonrpc":"2.0","method":"$/cancel_request","params":{"requestId":self.id}});
-            let _ = self.peer.output.try_send(cancel);
+            // A full output queue gets the notice once it has room.
+            if let Err(mpsc::error::TrySendError::Full(cancel)) = self.peer.output.try_send(cancel)
+                && let Ok(runtime) = tokio::runtime::Handle::try_current()
+            {
+                let output = self.peer.output.clone();
+                runtime.spawn(async move {
+                    let _ = output.send(cancel).await;
+                });
+            }
         }
     }
 }

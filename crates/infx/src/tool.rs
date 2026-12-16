@@ -47,6 +47,8 @@ impl ToolOutput {
 /// Host tools use the same fx admission and permission policy as native tools.
 /// Cancellation drops the returned future; implementations should not detach
 /// side effects that cannot be cancelled or observed by the host application.
+/// A call that runs longer than five minutes is dropped and answered with
+/// [`Error::Timeout`](crate::Error::Timeout).
 pub trait Tool: Send + Sync + 'static {
     fn spec(&self) -> ToolSpec;
     fn execute(&self, call: ToolCall) -> BoxFuture<'_, Result<ToolOutput>>;
@@ -56,7 +58,10 @@ pub trait Tool: Send + Sync + 'static {
 /// The default handler rejects permission and fails unsupported requests.
 ///
 /// When fx takes a request back with `$/cancel_request`, the returned
-/// future is dropped; that notice is not passed on as an `Event`.
+/// future is dropped; that notice is not passed on as an `Event`. A request
+/// that runs longer than five minutes, such as a permission prompt nobody
+/// answers, is dropped and answered with
+/// [`Error::Timeout`](crate::Error::Timeout).
 pub trait ClientHandler: Send + Sync + 'static {
     fn request(&self, method: String, params: Value) -> BoxFuture<'_, Result<Value>>;
 }

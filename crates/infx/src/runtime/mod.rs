@@ -481,8 +481,8 @@ impl Drop for RequestGuard<'_> {
             return;
         }
         // Locks go `active` then `pending`, as in the reader, so a reply is
-        // either already taken from `pending` (the turn is over) or will find
-        // the slot draining and free it.
+        // either already taken from `pending` (the reader freed the slot
+        // then) or will find the slot draining and free it.
         let mut active = self.inner.active.lock().unwrap();
         let answered = self
             .inner

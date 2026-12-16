@@ -403,10 +403,21 @@ async fn a_peers_cancel_request_ends_its_own_prompt() {
             "sessionId":session.id(),"prompt":[{"type":"text","text":"Call pause_for_cancel"}]
         }})).await;
         started.notified().await;
-        // An ID the peer never used is dropped rather than passed on.
+        // IDs the peer never used are dropped rather than passed on: one of
+        // them is the ID fx knows the running prompt by, so passing them on
+        // untranslated would end the turn.
+        for id in (1..64).filter(|id| *id != 20) {
+            client
+                .send(json!({"jsonrpc":"2.0","method":"$/cancel_request","params":{"requestId":id}}))
+                .await;
+        }
+        // fx takes the peer's frames in order, so it has seen those by the
+        // time it answers this.
         client
-            .send(json!({"jsonrpc":"2.0","method":"$/cancel_request","params":{"requestId":2}}))
+            .send(json!({"jsonrpc":"2.0","id":21,"method":"fx/turn/status","params":{"sessionId":session.id()}}))
             .await;
+        let status = client.reply(json!(21)).await;
+        assert_ne!(status["result"]["state"], "idle", "{status}");
         client
             .send(json!({"jsonrpc":"2.0","method":"$/cancel_request","params":{"requestId":20}}))
             .await;

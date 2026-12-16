@@ -334,10 +334,10 @@ impl Drop for SetOnDrop {
     }
 }
 
-/// An application tool that never answers, and notes when its work is
-/// dropped.
+/// An application tool that never answers: it creates its marker file
+/// when it starts, and notes when its work is dropped.
 #[cfg(unix)]
-struct HangingLookup(Arc<std::sync::atomic::AtomicBool>);
+struct HangingLookup(Arc<std::sync::atomic::AtomicBool>, std::path::PathBuf);
 #[cfg(unix)]
 impl Tool for HangingLookup {
     fn spec(&self) -> ToolSpec {
@@ -352,6 +352,7 @@ impl Tool for HangingLookup {
         let dropped = SetOnDrop(self.0.clone());
         Box::pin(async move {
             let _dropped = dropped;
+            std::fs::write(&self.1, "started").unwrap();
             std::future::pending().await
         })
     }
@@ -364,14 +365,17 @@ impl Tool for HangingLookup {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_killed_commands_tool_call_is_taken_back() {
     tokio::time::timeout(Duration::from_secs(60), async {
-        let model = model_running(
-            "fxtool hanging_lookup '{}' & pid=$!; sleep 2; kill $pid; wait $pid; echo killed",
-        )
-        .await;
-        let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let workspace = tempfile::tempdir().unwrap();
+        let marker = workspace.path().join("lookup-started");
+        // Kill the call once the tool runs, however long that takes.
+        let command = format!(
+            "fxtool hanging_lookup '{{}}' & pid=$!; until [ -e '{}' ]; do sleep 0.1; done; kill $pid; wait $pid; echo killed",
+            marker.display()
+        );
+        let model = model_running(Box::leak(command.into_boxed_str())).await;
+        let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let harness = cached_builder(workspace.path())
-            .tool(HangingLookup(dropped.clone()))
+            .tool(HangingLookup(dropped.clone(), marker))
             .model("openai/gpt-5")
             .base_url(&model.url)
             .api_key("test-key")

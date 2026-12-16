@@ -357,19 +357,17 @@ fn forget_unsent_prompt(inner: &std::sync::OnceLock<Weak<Inner>>, id: u64) {
         return;
     };
     let mut active = inner.active.lock().unwrap();
-    end_dropped_turn(&mut active, &inner.turn_changed, id);
+    end_turn(&mut active, &inner.turn_changed, id);
     // A prompt dropped after this point then finds no answer to wait for
     // and frees its own slot (`active`, then `pending`).
     inner.pending.lock().unwrap().remove(&id);
 }
 
-/// Frees the turn slot when it is held by dropped prompt `id`, whose turn
-/// fx has ended or never started.
-fn end_dropped_turn(active: &mut Option<Active>, turn_changed: &watch::Sender<u64>, id: u64) {
-    if active
-        .as_ref()
-        .is_some_and(|turn| turn.draining && turn.id == id)
-    {
+/// Frees the turn slot when it is held by prompt `id`, whose turn fx has
+/// ended or never started, so the next prompt need not wait for the caller
+/// to poll or drop this one.
+fn end_turn(active: &mut Option<Active>, turn_changed: &watch::Sender<u64>, id: u64) {
+    if active.as_ref().is_some_and(|turn| turn.id == id) {
         active.take();
         turn_changed.send_replace(0);
     }
@@ -379,9 +377,8 @@ fn end_dropped_turn(active: &mut Option<Active>, turn_changed: &watch::Sender<u6
 fn deliver_reply(inner: &Inner, id: u64, message: &mut Value) {
     // `active` then `pending`, as in RequestGuard::drop.
     let mut active = inner.active.lock().unwrap();
-    // fx has answered this request; if it was a dropped prompt, its turn is
-    // over.
-    end_dropped_turn(&mut active, &inner.turn_changed, id);
+    // fx has answered this request; if it was a prompt, its turn is over.
+    end_turn(&mut active, &inner.turn_changed, id);
     let waiting = inner.pending.lock().unwrap().remove(&id);
     drop(active);
     if let Some(waiting) = waiting {
