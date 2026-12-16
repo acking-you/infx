@@ -87,9 +87,11 @@ fn turn_requests(model: &support::Model) -> Vec<Value> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_command_calls_an_application_tool_through_fxtool() {
     tokio::time::timeout(Duration::from_secs(60), async {
-        let model =
-            model_running("fxtool lookup_inventory '{\"sku\":\"demo\"}' | tr = :; echo rc=$?")
-                .await;
+        // PIPESTATUS keeps fxtool's own exit status, not tr's.
+        let model = model_running(
+            "fxtool lookup_inventory '{\"sku\":\"demo\"}' | tr = :; echo rc=${PIPESTATUS[0]}",
+        )
+        .await;
         let count = Arc::new(AtomicUsize::new(0));
         let workspace = tempfile::tempdir().unwrap();
         let harness = cached_builder(workspace.path())

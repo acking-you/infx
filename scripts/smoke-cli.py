@@ -270,12 +270,17 @@ async def busy_refusal_smoke(root):
 
 async def acp_smoke(root):
     options = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {}
+    # The token file sits outside the temporary state directory, so only the
+    # CLI's own shutdown can remove it and the last check below can fail.
+    expected = os.path.join(root, "acp-smoke.token")
     process = await asyncio.create_subprocess_exec(
         binary, "acp", "--stdio", "--listen", "127.0.0.1:0", "--workspace", root,
+        "--token-file", expected,
         stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE, limit=1024 * 1024, **options)
     try:
         address, token_file = await startup(process)
+        assert pathlib.Path(token_file) == pathlib.Path(expected), token_file
         await request(process.stdin, process.stdout, 1, "initialize", {"protocolVersion": 1})
         session = (await request(process.stdin, process.stdout, 2, "session/new", {}))["sessionId"]
         read, write = await connect(address, token_file)
