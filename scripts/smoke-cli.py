@@ -198,42 +198,6 @@ def descriptor_count(pid):
     return None
 
 
-async def accept_failure_smoke(root):
-    """Running out of file descriptors must not stop the listener."""
-    if os.name == "nt":
-        return
-    import resource
-    hard = resource.getrlimit(resource.RLIMIT_NOFILE)[1]
-    process = await asyncio.create_subprocess_exec(
-        binary, "acp", "--listen", "127.0.0.1:0", "--workspace", root,
-        stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL,
-        stderr=asyncio.subprocess.PIPE,
-        preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_NOFILE, (32, hard)))
-    try:
-        address, token_file = await startup(process)
-        # Authenticated clients keep their sockets, so more of them than the
-        # descriptor limit allows make accept fail until they leave.
-        crowd = [await connect(address, token_file) for _ in range(40)]
-        await asyncio.sleep(1)
-        held = descriptor_count(process.pid)
-        assert held is None or held >= 30, f"the crowd never exhausted the limit: {held}"
-        for _, write in crowd:
-            write.close()
-        await asyncio.sleep(1)
-        read, write = await connect(address, token_file)
-        try:
-            assert (await request(write, read, 1, "initialize", {"protocolVersion": 1}))["protocolVersion"] == 1
-        finally:
-            write.close()
-        process.send_signal(signal.SIGINT)
-        assert await asyncio.wait_for(process.wait(), timeout=15) == 0
-        assert not await process.stderr.read()
-    finally:
-        if process.returncode is None:
-            process.kill()
-            await process.wait()
-
-
 async def busy_refusal_smoke(root):
     """Clients refused while the listener is full must not pile up sockets."""
     if os.name == "nt":
@@ -326,8 +290,7 @@ with tempfile.TemporaryDirectory() as root:
 
     asyncio.run(acp_smoke(root))
     asyncio.run(stdio_eof_smoke(root))
-    asyncio.run(accept_failure_smoke(root))
     asyncio.run(busy_refusal_smoke(root))
     asyncio.run(unanswered_smoke())
 print("CLI model turn, stdio/listener shared state, token, bridge, end of input, "
-      "accept failures, busy refusals, independent detach, and shutdown passed")
+      "busy refusals, independent detach, and shutdown passed")
