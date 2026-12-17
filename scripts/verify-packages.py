@@ -94,6 +94,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     packaged = vendor / f"infx-{VERSION}"
     run(["cargo", "build", "--manifest-path", str(packaged / "Cargo.toml"), "--bin", "infx", "--examples",
          "--target-dir", str(work / "consumer-build"), *cargo_config])
+    # Run the deterministic accept-error regression against the packaged source.
+    run(["cargo", "test", "--manifest-path", str(packaged / "Cargo.toml"), "--lib",
+         "--target-dir", str(work / "consumer-build"), *cargo_config])
     binary = work / "consumer-build/debug" / ("infx.exe" if os.name == "nt" else "infx")
     revision = json.loads((ROOT / "crates/infx-sys/native-release.json").read_text())["revision"]
     actual = subprocess.check_output([str(binary), "--version"], text=True)

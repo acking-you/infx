@@ -2,7 +2,9 @@
 //! and serves it as an independent ACP attachment to the same harness.
 use super::auth::{self, First};
 use crate::{Error, Harness, Result};
-use std::{collections::VecDeque, net::SocketAddr, path::Path, sync::Arc, time::Duration};
+use std::{
+    collections::VecDeque, future::Future, net::SocketAddr, path::Path, sync::Arc, time::Duration,
+};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt, BufReader},
     net::{
@@ -61,15 +63,10 @@ impl Harness {
         let listener = TcpListener::bind(address).await?;
         let address = listener.local_addr()?;
         let (stop, stopping) = oneshot::channel();
-        let acceptor = Acceptor {
-            harness: self.clone(),
-            token: token.clone(),
-            connections: JoinSet::new(),
-            detach: watch::channel(false).0,
-            held: JoinSet::new(),
-            by_age: VecDeque::new(),
-        };
-        let task = tokio::spawn(acceptor.run(listener, stopping, self.closed()));
+        let acceptor = Acceptor::new(self.clone(), token.clone());
+        let closed = self.closed();
+        let task =
+            tokio::spawn(async move { acceptor.run(|| listener.accept(), stopping, closed).await });
         Ok(Listener {
             address,
             token,
@@ -107,14 +104,28 @@ struct Acceptor {
     by_age: VecDeque<AbortHandle>,
 }
 impl Acceptor {
+    fn new(harness: Harness, token: Arc<str>) -> Self {
+        Self {
+            harness,
+            token,
+            connections: JoinSet::new(),
+            detach: watch::channel(false).0,
+            held: JoinSet::new(),
+            by_age: VecDeque::new(),
+        }
+    }
+
     /// Runs until the listener is stopped or the harness closes, then
     /// detaches every connection and waits for its requests to end.
-    async fn run(
+    async fn run<F>(
         mut self,
-        listener: TcpListener,
+        mut accept: impl FnMut() -> F,
         mut stopping: oneshot::Receiver<()>,
         mut closed: watch::Receiver<bool>,
-    ) -> Result<()> {
+    ) -> Result<()>
+    where
+        F: Future<Output = std::io::Result<(TcpStream, SocketAddr)>>,
+    {
         loop {
             let step = tokio::select! {
                 _ = &mut stopping => break,
@@ -124,7 +135,7 @@ impl Acceptor {
                     Some(Ok(Some(authenticated))) => Step::Authenticated(authenticated),
                     _ => Step::Idle,
                 },
-                accepted = listener.accept() => Step::Accepted(accepted),
+                accepted = accept() => Step::Accepted(accepted),
             };
             match step {
                 Step::Accepted(Ok((socket, _))) => self.greet(socket),
@@ -284,5 +295,51 @@ impl Drop for Listener {
         if let Some(stop) = self.stop.take() {
             let _ = stop.send(());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Value, json};
+    use tokio::{io::AsyncBufReadExt, time::Instant};
+
+    #[tokio::test]
+    async fn listener_recovers_after_accept_error() {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let root = tempfile::tempdir().unwrap();
+            let harness = Harness::builder(root.path()).native_tools(false).build().await.unwrap();
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let listener = &listener;
+            let (stop, stopping) = oneshot::channel();
+            let token: Arc<str> = auth::new_token().unwrap().into();
+            let acceptor = Acceptor::new(harness.clone(), token.clone());
+            let retry_at = std::cell::Cell::new(None);
+            let accept = || async {
+                if let Some(deadline) = retry_at.get() {
+                    assert!(Instant::now() >= deadline, "accept retried without backoff");
+                    listener.accept().await
+                } else {
+                    retry_at.set(Some(Instant::now() + ACCEPT_RETRY));
+                    Err(std::io::Error::other("injected accept failure"))
+                }
+            };
+            let client = async {
+                let (read, mut write) = TcpStream::connect(address).await.unwrap().into_split();
+                let token = json!({"jsonrpc": "2.0", "method": "infx/authenticate", "params": {"token": token.as_ref()}});
+                let initialize = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 1}});
+                write.write_all(format!("{token}\n{initialize}\n").as_bytes()).await.unwrap();
+                let mut line = String::new();
+                BufReader::new(read).read_line(&mut line).await.unwrap();
+                let response: Value = serde_json::from_str(&line).unwrap();
+                assert_eq!(response["id"], 1);
+                assert_eq!(response["result"]["protocolVersion"], 1, "{response}");
+                stop.send(()).unwrap();
+            };
+            let (result, ()) = tokio::join!(acceptor.run(accept, stopping, harness.closed()), client);
+            result.unwrap();
+            harness.shutdown().await.unwrap();
+        }).await.expect("ACP listener recovery timed out");
     }
 }
