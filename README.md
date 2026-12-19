@@ -160,7 +160,7 @@ behavior, lifecycle details, and PowerShell instructions for seven applications:
 | [ACP service](https://github.com/acking-you/infx/blob/main/crates/infx/examples/acp.rs) | SDK-owned session shared over stdio and a listener |
 
 For a complete application, try [INFX Notebook](https://github.com/acking-you/infx/blob/main/examples/notebook/README.md). It
-depends on `infx` 0.2.0 from crates.io, with no path dependency, reads real
+resolves `infx = "0.2.0"` from crates.io, with no path dependency, reads real
 Markdown notes through a Rust tool, streams cited answers, and restores
 conversations after a process restart.
 

@@ -57,4 +57,3 @@ an existing notebook profile, set `INFX_STATE_DIR` to its previous
 The engine uses `_infx/tool/call` for private host tool callbacks. The method
 stays inside the embedding host and is rejected on external ACP connections;
 applications do not need a protocol adapter.
-
