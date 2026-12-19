@@ -27,7 +27,7 @@ your process
  └── infx            safe Rust SDK, shared control, ACP stdio and listener
       └── infx-sys   native ABI declarations and build integration
            └── fx    agent loop, tools, providers, auth, compaction, sessions
-                     (static library from an infx-native-* crate, or vendor/fx)
+                     (prebuilt from an infx-native-* crate, or built from source)
 
 ACP clients ── stdio or loopback TCP ──▶ the same harness
 ```

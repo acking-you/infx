@@ -6,7 +6,7 @@
   <a href="https://crates.io/crates/infx"><img alt="crates.io" src="https://img.shields.io/crates/v/infx.svg"></a>
   <a href="https://docs.rs/infx"><img alt="docs.rs" src="https://img.shields.io/docsrs/infx"></a>
   <a href="https://github.com/acking-you/infx/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/acking-you/infx/actions/workflows/ci.yml/badge.svg"></a>
-  <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue.svg"></a>
+  <a href="https://github.com/acking-you/infx/blob/main/LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue.svg"></a>
 </p>
 
 # INFX
@@ -71,7 +71,7 @@ async fn main() -> Result<()> {
 Omit `state_dir` for a temporary profile; a persistent one keeps credentials
 and saved sessions under `<state_dir>/.fx/`. INFX does not change the
 application's environment or working directory. For streaming, subscribe to
-events before calling `session.prompt(...)`. The [Rust SDK guide](docs/sdk.md)
+events before calling `session.prompt(...)`. The [Rust SDK guide](https://github.com/acking-you/infx/blob/main/docs/sdk.md)
 covers sessions, events, and limits.
 
 ## Try it from a terminal
@@ -90,15 +90,15 @@ infx run "Explain this workspace" \
 ```
 
 BYOK uses the OpenAI Responses protocol; an endpoint that implements only Chat
-Completions is not sufficient. See [the `infx` command](docs/cli.md) for every
-option, and [providers](docs/providers.md) for signing in to Codex or Grok,
+Completions is not sufficient. See [the `infx` command](https://github.com/acking-you/infx/blob/main/docs/cli.md) for every
+option, and [providers](https://github.com/acking-you/infx/blob/main/docs/providers.md) for signing in to Codex or Grok,
 which the CLI can then use with `--provider` and the same `--state-dir`.
 
 ## Tools, in the loop and in bash
 
 Register a Rust tool with `.tool(...)` on the builder. It runs inside the native
-agent turn under fx's admission policy. Mutable tools need approval, which your
-`ClientHandler` decides; the default handler declines.
+agent turn under fx's admission policy. Mutable tools default to requiring approval,
+which your `ClientHandler` decides; the default handler declines.
 
 Code mode is on by default: every command the agent runs finds `fxtool` on its
 `PATH`, so it can call the agent's tools from bash and keep a large result out
@@ -109,7 +109,7 @@ fxtool lookup_inventory '{"sku":"keyboard"}' | jq .quantity
 ```
 
 Turn it off with `.code_mode(false)` or `infx --no-code-mode`. See
-[application tools and code mode](docs/tools-and-code-mode.md).
+[application tools and code mode](https://github.com/acking-you/infx/blob/main/docs/tools-and-code-mode.md).
 
 ## Share a live session over ACP
 
@@ -141,25 +141,25 @@ infx acp --connect 127.0.0.1:7788 --token-file ./agent-state/acp-7788.token
 
 The listener accepts loopback addresses only, and every connection must first
 send its token. One harness has one loaded session and one active root turn,
-shared by every attachment. See [ACP](docs/acp.md) for the handshake, limits,
+shared by every attachment. See [ACP](https://github.com/acking-you/infx/blob/main/docs/acp.md) for the handshake, limits,
 and how replies and events are routed.
 
 ## Runnable examples
 
-The [examples guide](crates/infx/examples/README.md) includes setup, expected
+The [examples guide](https://github.com/acking-you/infx/blob/main/crates/infx/examples/README.md) includes setup, expected
 behavior, lifecycle details, and PowerShell instructions for seven applications:
 
 | Application | Demonstrates |
 | --- | --- |
-| [Basic embedding](crates/infx/examples/embed.rs) | Collect an answer with a small SDK integration |
-| [Streaming](crates/infx/examples/stream.rs) | Incremental text, final event draining, Ctrl-C cancellation |
-| [Custom Rust tool](crates/infx/examples/custom_tool.rs) | Validated application inventory lookup inside the native loop |
-| [Saved sessions](crates/infx/examples/sessions.rs) | Resume a conversation in another process |
-| [Provider control](crates/infx/examples/provider.rs) | Persist BYOK configuration and share it between SDK handles |
-| [Device authorization](crates/infx/examples/oauth.rs) | Codex/Grok login from another device, expiration and cancellation |
-| [ACP service](crates/infx/examples/acp.rs) | SDK-owned session shared over stdio and a listener |
+| [Basic embedding](https://github.com/acking-you/infx/blob/main/crates/infx/examples/embed.rs) | Collect an answer with a small SDK integration |
+| [Streaming](https://github.com/acking-you/infx/blob/main/crates/infx/examples/stream.rs) | Incremental text, final event draining, Ctrl-C cancellation |
+| [Custom Rust tool](https://github.com/acking-you/infx/blob/main/crates/infx/examples/custom_tool.rs) | Validated application inventory lookup inside the native loop |
+| [Saved sessions](https://github.com/acking-you/infx/blob/main/crates/infx/examples/sessions.rs) | Resume a conversation in another process |
+| [Provider control](https://github.com/acking-you/infx/blob/main/crates/infx/examples/provider.rs) | Persist BYOK configuration and share it between SDK handles |
+| [Device authorization](https://github.com/acking-you/infx/blob/main/crates/infx/examples/oauth.rs) | Codex/Grok login from another device, expiration and cancellation |
+| [ACP service](https://github.com/acking-you/infx/blob/main/crates/infx/examples/acp.rs) | SDK-owned session shared over stdio and a listener |
 
-For a complete application, try [INFX Notebook](examples/notebook/README.md). It
+For a complete application, try [INFX Notebook](https://github.com/acking-you/infx/blob/main/examples/notebook/README.md). It
 depends on `infx` 0.2.0 from crates.io, with no path dependency, reads real
 Markdown notes through a Rust tool, streams cited answers, and restores
 conversations after a process restart.
@@ -175,7 +175,7 @@ conversations after a process restart.
 - Commands get `fxtool` by default, and new sessions go to fx's v2 store;
   sessions saved by 0.1 still load.
 
-[Upgrading](docs/upgrading.md) lists the breaking and behavior changes, and the
+[Upgrading](https://github.com/acking-you/infx/blob/main/docs/upgrading.md) lists the breaking and behavior changes, and the
 rename from Harnel.
 
 ## Platforms
@@ -192,22 +192,22 @@ involved.
 | Windows x86_64 MSVC | Windows 10 |
 
 Building fx from source with Zig 0.17.1 is an explicit option. See
-[platforms and native builds](docs/native-builds.md).
+[platforms and native builds](https://github.com/acking-you/infx/blob/main/docs/native-builds.md).
 
 ## Documentation
 
 | Guide | Covers |
 | --- | --- |
-| [Rust SDK guide](docs/sdk.md) | Harnesses, sessions, streaming, control surface |
-| [Application tools and code mode](docs/tools-and-code-mode.md) | Rust tools and `fxtool` |
-| [ACP](docs/acp.md) | Stdio, the listener and its token, shared state |
-| [Providers and authentication](docs/providers.md) | BYOK, Codex and Grok sign-in |
-| [The `infx` command](docs/cli.md) | `infx run`, `infx acp`, options |
-| [Platforms and native builds](docs/native-builds.md) | Targets, prebuilt and source builds |
-| [Upgrading](docs/upgrading.md) | From 0.1, and from Harnel |
-| [Design](docs/design.md) | Why INFX exists, architecture, the name |
-| [Development and releases](docs/development.md) | Checks, CI, releases |
-| [Logo and artwork](docs/brand.md) | Mark, logos, banner, poster |
+| [Rust SDK guide](https://github.com/acking-you/infx/blob/main/docs/sdk.md) | Harnesses, sessions, streaming, control surface |
+| [Application tools and code mode](https://github.com/acking-you/infx/blob/main/docs/tools-and-code-mode.md) | Rust tools and `fxtool` |
+| [ACP](https://github.com/acking-you/infx/blob/main/docs/acp.md) | Stdio, the listener and its token, shared state |
+| [Providers and authentication](https://github.com/acking-you/infx/blob/main/docs/providers.md) | BYOK, Codex and Grok sign-in |
+| [The `infx` command](https://github.com/acking-you/infx/blob/main/docs/cli.md) | `infx run`, `infx acp`, options |
+| [Platforms and native builds](https://github.com/acking-you/infx/blob/main/docs/native-builds.md) | Targets, prebuilt and source builds |
+| [Upgrading](https://github.com/acking-you/infx/blob/main/docs/upgrading.md) | From 0.1, and from Harnel |
+| [Design](https://github.com/acking-you/infx/blob/main/docs/design.md) | Why INFX exists, architecture, the name |
+| [Development and releases](https://github.com/acking-you/infx/blob/main/docs/development.md) | Checks, CI, releases |
+| [Logo and artwork](https://github.com/acking-you/infx/blob/main/docs/brand.md) | Mark, logos, banner, poster |
 
 ## Why INFX
 
@@ -215,7 +215,7 @@ Applications should be able to add an agent as easily as they add an embedded
 database. INFX aims to bring the qualities that make SQLite useful to the
 agent harness: a small native runtime, a direct library interface, explicit
 ownership of state, and no mandatory service to operate. This is the product
-direction, not a claim of SQLite's size or maturity; see [design](docs/design.md). It reuses fx's Zig
+direction, not a claim of SQLite's size or maturity; see [design](https://github.com/acking-you/infx/blob/main/docs/design.md). It reuses fx's Zig
 implementation instead of maintaining a second agent loop; Rust ergonomics,
 transport attachment, and distribution belong here.
 
@@ -226,7 +226,7 @@ end, any host and any boundary the agent needs to reach.
 
 ## Contributing
 
-Read [AGENTS.md](AGENTS.md) first. From a checkout:
+Read [AGENTS.md](https://github.com/acking-you/infx/blob/main/AGENTS.md) first. From a checkout:
 
 ```sh
 python3 scripts/prepare-native.py
@@ -235,7 +235,7 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --all-targets --locked
 ```
 
-[Development and releases](docs/development.md) lists the full checks and the
+[Development and releases](https://github.com/acking-you/infx/blob/main/docs/development.md) lists the full checks and the
 release procedure.
 
 ## License

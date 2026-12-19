@@ -80,7 +80,7 @@ and provider limitations. MCP is intentionally unsupported in this fork.
 Ordinary Unified Exec tools run directly in the embedded process. Legacy
 terminal features that re-execute fx require an explicitly supplied
 `FX_EMBEDDED_HELPER`; they never re-execute the embedding application. Custom
-storage engines, a stable Rust hook API, and remote authenticated listeners are
+storage engines, a stable Rust hook API, and listeners on non-loopback addresses are
 not supported.
 
 ## Limits and lifecycle

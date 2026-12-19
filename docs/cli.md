@@ -54,5 +54,6 @@ has its own options. Diagnostics go to stderr; in ACP mode stdout contains only
 protocol messages. [ACP](acp.md) covers the listener, its token, and how
 attachments share one session.
 
-Ctrl-C shuts the CLI down gracefully, as do SIGTERM on Unix and Ctrl-Break on
-Windows; a second signal while it shuts down ends it at once.
+Ctrl-C shuts the CLI down gracefully, as do SIGTERM on Unix, and Ctrl-Break, a
+closed console window, or system shutdown on Windows; a second signal while it
+shuts down ends it at once.

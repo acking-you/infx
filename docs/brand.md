@@ -46,3 +46,7 @@ It needs Python 3 with `cairosvg`, `fonttools` and `uharfbuzz`, plus Inter 4
 ```sh
 python3 docs/assets/source/build.py docs/assets
 ```
+
+The committed files were built with cairosvg 2.9.1, fonttools 4.69.1,
+uharfbuzz 0.57.0, Inter 4.0 and DejaVu Sans Mono 2.37; other versions may
+change the output slightly.

@@ -1,6 +1,7 @@
 """Build the INFX brand assets: mark, lockups, banner and poster.
 All text is converted to outlines so the SVGs render identically everywhere."""
 import os, sys
+from xml.sax.saxutils import escape
 import cairosvg
 import mark
 from textpath import path
@@ -29,11 +30,11 @@ def placed_mark(prefix, x, y, size):
 
 def svg_doc(w, h, title, desc, defs, body):
     return (f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}" role="img" aria-labelledby="t d">'
-            f'<title id="t">{title}</title><desc id="d">{desc}</desc><defs>{defs}</defs>{body}</svg>\n')
+            f'<title id="t">{escape(title)}</title><desc id="d">{escape(desc)}</desc><defs>{defs}</defs>{body}</svg>\n')
 
 def write(name, svg, png_width, png_svg=None):
     """Write NAME.svg and a PNG rendered from png_svg (default: the same SVG)."""
-    with open(f"{OUT}/{name}.svg", "w") as f:
+    with open(f"{OUT}/{name}.svg", "w", encoding="utf-8") as f:
         f.write(svg)
     cairosvg.svg2png(bytestring=(png_svg or svg).encode(), write_to=f"{OUT}/{name}.png", output_width=png_width)
 
