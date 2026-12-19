@@ -30,7 +30,8 @@ PNG keeps square corners for social previews.
 | Paper (banner and poster backgrounds) | `#FAFAF7` to `#EEF1F6` |
 | Tile (behind the mark) | `#1E293B` to `#0F172A` |
 | Ink (the *i*, "in") | `#F8FAFC` on dark, `#0F172A` on light |
-| Accent gradient (the stroke, "fx") | `#60A5FA` → `#2563EB` → `#1D4ED8` |
+| Accent gradient on light backgrounds ("fx") | `#3B82F6` → `#2563EB` → `#1D4ED8` |
+| Accent gradient on dark (the stroke, "fx" in the dark logo) | `#93C5FD` → `#60A5FA` → `#3B82F6` |
 | Text | `#0F172A` headings, `#475569` body, `#64748B` secondary |
 
 The wordmark is set in Inter Display Bold, with "in" in ink and "fx" in the

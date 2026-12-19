@@ -4,7 +4,7 @@
 
 
 def defs(pal, prefix="m"):
-    stops = "".join(f'<stop offset="{o}" stop-color="{c}"/>' for o, c in pal["accent"])
+    stops = "".join(f'<stop offset="{o}" stop-color="{c}"/>' for o, c in pal["accent_on_dark"])
     top, bottom = pal["tile"]
     glow, glow_opacity = pal["tile_glow"]
     return (
@@ -29,7 +29,8 @@ def glyph(pal, prefix="m", sw=36):
     return dot + stem + acc
 
 
-def tile(prefix="m", radius=60):
+def tile(pal, prefix="m", radius=60):
+    edge, edge_opacity = pal["tile_edge"]
     return (f'<rect width="256" height="256" rx="{radius}" fill="url(#{prefix}-tile)"/>'
             f'<rect width="256" height="256" rx="{radius}" fill="url(#{prefix}-glow)"/>'
-            f'<rect x="1" y="1" width="254" height="254" rx="{radius-1}" fill="none" stroke="#FFFFFF" stroke-opacity="0.08" stroke-width="2"/>')
+            f'<rect x="1" y="1" width="254" height="254" rx="{radius-1}" fill="none" stroke="{edge}" stroke-opacity="{edge_opacity}" stroke-width="2"/>')
