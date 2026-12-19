@@ -18,6 +18,8 @@ import tomllib
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / "target/verified-packages"
 VERSION = tomllib.loads((ROOT / "Cargo.toml").read_text())["workspace"]["package"]["version"]
+# crates.io answers a larger upload with 413 Payload Too Large.
+CRATES_IO_PACKAGE_LIMIT = 10 * 1024 * 1024
 
 
 def run(arguments, **options):
@@ -25,6 +27,9 @@ def run(arguments, **options):
 
 
 def add_to_registry(archive, vendor):
+    size = archive.stat().st_size
+    if size > CRATES_IO_PACKAGE_LIMIT:
+        raise RuntimeError(f"{archive.name} is {size} bytes; crates.io accepts at most {CRATES_IO_PACKAGE_LIMIT}")
     with tarfile.open(archive) as package:
         package.extractall(vendor, filter="data")
     directory = vendor / archive.name.removesuffix(".crate")

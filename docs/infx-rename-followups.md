@@ -55,14 +55,19 @@ Prepare and verify all payloads from that same parent revision:
 git submodule update --init --recursive
 python3 scripts/prepare-native.py --all
 python3 scripts/bundle-native.py
-python3 scripts/verify-packages.py
+python3 scripts/verify-packages.py --source-build
 ```
 
 If `crates/infx-sys/native` already exists, remove only that ignored generated
 bundle before running `bundle-native.py` again. The bundle must come from a
-clean, committed submodule. The verifier writes seven checked `.crate` files
+clean, committed submodule. It holds the fx sources that `zig build libfx`
+reads, not all of fx: crates.io accepts a package of at most 10 MiB, and the
+whole of fx v0.0.23's `src/` made `infx-sys` larger than that. The verifier
+rejects a package over that limit. It writes seven checked `.crate` files
 to `target/verified-packages` and exercises the SDK, CLI, examples, and notebook
-through an offline registry substitute, without Zig.
+through an offline registry substitute, without Zig. `--source-build` then
+builds the packaged `infx-sys` from its bundle with a provisioned Zig, which
+is the check that the bundle left out no file the build needs.
 
 ### 2. Publish in dependency order
 

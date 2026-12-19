@@ -46,12 +46,16 @@ The fx feature branch also runs its own Full CI and packaged C ABI smoke tests.
 ```sh
 python3 scripts/prepare-native.py --all
 python3 scripts/bundle-native.py
-python3 scripts/verify-packages.py
+python3 scripts/verify-packages.py --source-build
 ```
 
-The verifier assembles all seven `.crate` files, checks package builds through a
+`bundle-native.py` copies into `infx-sys` the fx sources that `zig build libfx`
+reads: the Zig files that the build's roots import, and the data files under
+`src/`. The verifier assembles all seven `.crate` files, rejects one over
+crates.io's 10 MiB package limit, checks package builds through a
 local registry substitute, and runs an ordinary consumer and the packaged CLI
-offline with Zig disabled. It writes the verified artifacts to
+offline with Zig disabled. `--source-build` then builds the packaged `infx-sys`
+from that bundle, which shows the bundle is complete. It writes the verified artifacts to
 `target/verified-packages`. No command above publishes a crate. Publish the five
 platform crates before `infx-sys`, then `infx`, only after release verification.
 After publishing, run `python3 scripts/verify-registry.py` to build and exercise
