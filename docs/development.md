@@ -49,7 +49,10 @@ python3 scripts/bundle-native.py
 python3 scripts/verify-packages.py
 ```
 
-The verifier assembles all seven `.crate` files, checks package builds through a
+`bundle-native.py` copies into `infx-sys` the fx sources that `zig build libfx`
+reads: the Zig files that the build's roots import, and the data files under
+`src/`. The verifier assembles all seven `.crate` files, rejects one over crates.io's
+10 MiB package limit, checks package builds through a
 local registry substitute, and runs an ordinary consumer and the packaged CLI
 offline with Zig disabled. It writes the verified artifacts to
 `target/verified-packages`. No command above publishes a crate. Publish the five
