@@ -27,10 +27,12 @@ PNG keeps square corners for social previews.
 
 | Role | Value |
 | --- | --- |
-| Night (backgrounds, tile) | `#0A0F1E` to `#121937` |
-| Ink (the *i*, "in") | `#EEF1F8` on dark, `#0B1020` on light |
-| Accent gradient (the stroke, "fx") | `#FFB547` → `#FF6A3D` → `#FF3D81` |
-| Glow | `#FF6A3D` and `#7C5CFF` at low opacity |
+| Paper (banner and poster backgrounds) | `#FAFAF7` to `#EEF1F6` |
+| Tile (behind the mark) | `#1E293B` to `#0F172A` |
+| Ink (the *i*, "in") | `#F8FAFC` on dark, `#0F172A` on light |
+| Accent gradient on light backgrounds ("fx") | `#3B82F6` → `#2563EB` → `#1D4ED8` |
+| Accent gradient on dark (the stroke, "fx" in the dark logo) | `#93C5FD` → `#60A5FA` → `#3B82F6` |
+| Text | `#0F172A` headings, `#475569` body, `#5B6B80` secondary |
 
 The wordmark is set in Inter Display Bold, with "in" in ink and "fx" in the
 accent gradient. Keep the mark on its dark tile; don't recolor, rotate, or
@@ -46,6 +48,12 @@ It needs Python 3 with `cairosvg`, `fonttools` and `uharfbuzz`, plus Inter 4
 ```sh
 python3 docs/assets/source/build.py docs/assets
 ```
+
+[`palettes.py`](assets/source/palettes.py) defines the colors. The script
+uses `paper`; `ember` (the first orange design), `ocean`, and `terminal` are
+kept as alternatives and can be previewed with
+`python3 docs/assets/source/build.py /tmp/preview ocean`. Only `paper` is tuned
+for the light-background logo; the others' accents are too pale on white.
 
 The committed files were built with cairosvg 2.9.1, fonttools 4.69.1,
 uharfbuzz 0.57.0, Inter 4.0 and DejaVu Sans Mono 2.37; other versions may
