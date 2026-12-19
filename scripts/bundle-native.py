@@ -34,11 +34,13 @@ def reachable(tracked):
     """The tracked files that ROOTS reach.
 
     This scans text, so it also follows imports in tests, in comments, and in
-    branches for other targets. It can keep a file the compiler never opens,
-    but it cannot leave out a Zig file that the build imports, since Zig takes
-    an import path only as a literal. A Zig file named only by a computed
-    `@embedFile` path would be left out; fx has none, and the packaged source
-    build (`verify-packages.py --source-build`) would fail on one.
+    branches for other targets: it can keep a file the compiler never opens.
+    It follows a path written as a plain string literal right after the
+    parenthesis, which is how fx writes every import of a Zig file. A Zig
+    file named another way (an escaped or computed path) would be left out,
+    and so would the files of a root that build.zig gains and ROOTS lacks.
+    The packaged source build (`verify-packages.py --source-build`) fails on
+    either, so run it whenever the pinned fx changes.
     """
     missing = [name for name in ROOTS if name not in tracked]
     if missing:
