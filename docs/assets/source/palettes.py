@@ -54,7 +54,7 @@ PALETTES = {
         head="#0F172A", text="#0F172A", muted="#475569", dim="#5B6B80", chip_text="#1E293B",
         logo_light_ink="#0F172A",
         card=dict(fill="#0F172A", opacity=1, line="#26334A", dots="#334155", title="#94A3B8"),
-        code=dict(kw="#C4B5FD", fn="#7DD3FC", str="#FCD34D", txt="#E2E8F0", punct="#94A3B8", cmt="#94A3B8"),
+        code=dict(kw="#C4B5FD", fn="#7DD3FC", str="#FCD34D", txt="#E2E8F0", punct="#94A3B8", cmt="#7C8BA1"),
         halo=("#3B82F6", 0.14),
         surface=("#0F172A", 0.035, 0.12), panel=("#0F172A", 0.035, 0.12), divider=("#0F172A", 0.10),
         dots=("#0F172A", 0.06), tile_edge=("#FFFFFF", 0.08)),
