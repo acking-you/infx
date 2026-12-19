@@ -105,7 +105,7 @@ def code_line(x, y, parts, size=17):
     return out
 
 def code_card(x, y, w, h, title, lines, size=17, lh=30):
-    body = (f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="20" fill="{CARD["fill"]}" fill-opacity="0.92" stroke="{CARD["line"]}" stroke-width="2"/>'
+    body = (f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="20" fill="{CARD["fill"]}" fill-opacity="{CARD["opacity"]}" stroke="{CARD["line"]}" stroke-width="2"/>'
             f'<line x1="{x}" y1="{y+44}" x2="{x+w}" y2="{y+44}" stroke="{CARD["line"]}" stroke-width="2"/>')
     for i in range(3):
         body += f'<circle cx="{x+26+i*20}" cy="{y+22}" r="6" fill="{CARD["dots"]}"/>'

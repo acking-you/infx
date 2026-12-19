@@ -32,7 +32,7 @@ PNG keeps square corners for social previews.
 | Ink (the *i*, "in") | `#F8FAFC` on dark, `#0F172A` on light |
 | Accent gradient on light backgrounds ("fx") | `#3B82F6` → `#2563EB` → `#1D4ED8` |
 | Accent gradient on dark (the stroke, "fx" in the dark logo) | `#93C5FD` → `#60A5FA` → `#3B82F6` |
-| Text | `#0F172A` headings, `#475569` body, `#64748B` secondary |
+| Text | `#0F172A` headings, `#475569` body, `#5B6B80` secondary |
 
 The wordmark is set in Inter Display Bold, with "in" in ink and "fx" in the
 accent gradient. Keep the mark on its dark tile; don't recolor, rotate, or
