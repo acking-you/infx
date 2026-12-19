@@ -1,8 +1,7 @@
 # Rust SDK guide
 
 A `Harness` owns one embedded fx engine. Build it once, open a session, and
-send prompts. Clones of a harness share its engine; separate harnesses have independent
-configuration and state.
+send prompts. Clones of a harness share its engine.
 
 ## Build a harness
 
@@ -82,7 +81,7 @@ Ordinary Unified Exec tools run directly in the embedded process. Legacy
 terminal features that re-execute fx require an explicitly supplied
 `FX_EMBEDDED_HELPER`; they never re-execute the embedding application. Custom
 storage engines, a stable Rust hook API, and remote authenticated listeners are
-outside this initial version.
+not supported.
 
 ## Limits and lifecycle
 

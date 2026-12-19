@@ -20,7 +20,8 @@ stem: the fx engine, inserted inside, as an infix sits inside a word.
 
 All text in the SVG files is converted to outlines, so they look the same in
 every browser and viewer. The banner keeps the `infx-poster.svg` name because
-published READMEs link to it.
+published READMEs link to it. Its SVG has rounded corners for the README; its
+PNG keeps square corners for social previews.
 
 ## Colors
 

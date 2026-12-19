@@ -18,9 +18,9 @@ def accent_grad(id_, x1="0", y1="0", x2="1", y2="0", units=None):
     stops = "".join(f'<stop offset="{o}" stop-color="{c}"/>' for o, c in ACC)
     return f'<linearGradient id="{id_}" x1="{x1}" y1="{y1}" x2="{x2}" y2="{y2}"{u}>{stops}</linearGradient>'
 
-def P(text, font, size, x, y, fill, anchor="start", tracking=0.0, extra=""):
+def P(text, font, size, x, y, fill, anchor="start", tracking=0.0):
     d, w = path(text, font, size, x, y, tracking, anchor)
-    return f'<path d="{d}" fill="{fill}"{extra}/>', w
+    return f'<path d="{d}" fill="{fill}"/>', w
 
 def placed_mark(prefix, x, y, size):
     s = size / 256
@@ -31,27 +31,28 @@ def svg_doc(w, h, title, desc, defs, body):
     return (f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}" role="img" aria-labelledby="t d">'
             f'<title id="t">{title}</title><desc id="d">{desc}</desc><defs>{defs}</defs>{body}</svg>\n')
 
-def write(name, svg, png_width=None):
+def write(name, svg, png_width, png_svg=None):
+    """Write NAME.svg and a PNG rendered from png_svg (default: the same SVG)."""
     with open(f"{OUT}/{name}.svg", "w") as f:
         f.write(svg)
-    if png_width:
-        cairosvg.svg2png(bytestring=svg.encode(), write_to=f"{OUT}/{name}.png", output_width=png_width)
+    cairosvg.svg2png(bytestring=(png_svg or svg).encode(), write_to=f"{OUT}/{name}.png", output_width=png_width)
 
 # ---- mark ---------------------------------------------------------------
-write("infx-mark", svg_doc(256, 256, "INFX", "The INFX mark: an i and an X woven together.",
+write("infx-mark", svg_doc(256, 256, "INFX", "The INFX mark: an i whose dot and stem an accent stroke cuts between.",
                           mark.defs("m"), mark.tile("m") + mark.glyph("m")), 512)
 
 # ---- lockups ------------------------------------------------------------
 def wordmark(x, baseline, size, in_fill, grad_id):
     a, wa = P("in", "display-bold", size, x, baseline, in_fill, tracking=-size * 0.02)
     b, wb = P("fx", "display-bold", size, x + wa - size * 0.005, baseline, f"url(#{grad_id})", tracking=-size * 0.02)
-    return a + b, wa + wb
+    return a + b, wa + wb, wa
 
 def lockup(in_fill, name, desc):
     size, x0 = 200, 296
-    words, w = wordmark(x0, 200, size, in_fill, "w-accent")
+    words, w, w_in = wordmark(x0, 200, size, in_fill, "w-accent")
     W = int(x0 + w + 8)
-    defs = mark.defs("m") + accent_grad("w-accent", x1=str(x0 + w / 4), y1="0", x2=str(x0 + w), y2="0", units="userSpaceOnUse")
+    # The accent gradient spans "fx" alone, as on the banner and poster.
+    defs = mark.defs("m") + accent_grad("w-accent", x1=str(x0 + w_in), y1="0", x2=str(x0 + w), y2="0", units="userSpaceOnUse")
     write(name, svg_doc(W, 256, "INFX", desc, defs, placed_mark("m", 0, 0, 256) + words), W * 2)
 
 lockup(INK, "infx-logo-dark", "INFX logo for dark backgrounds.")
@@ -67,10 +68,10 @@ def backdrop(w, h, glow_a=(0.30, 0.40), glow_b=(0.78, 0.62)):
             f'<rect width="{w}" height="{h}" fill="url(#ga)"/><rect width="{w}" height="{h}" fill="url(#gb)"/>')
     return defs, body
 
-def chip(x, y, text, size=17, pad=16, h=40, dot=True):
-    t, tw = P(text, "semi", size, x + pad + (16 if dot else 0), y + h / 2 + size * 0.36, "#DCE2F0")
-    w = tw + 2 * pad + (16 if dot else 0)
-    d = f'<circle cx="{x + pad + 4}" cy="{y + h/2}" r="4" fill="url(#acc-h)"/>' if dot else ""
+def chip(x, y, text, size=17, pad=16, h=40):
+    t, tw = P(text, "semi", size, x + pad + 16, y + h / 2 + size * 0.36, "#DCE2F0")
+    w = tw + 2 * pad + 16
+    d = f'<circle cx="{x + pad + 4}" cy="{y + h/2}" r="4" fill="url(#acc-h)"/>'
     return (f'<rect x="{x}" y="{y}" width="{w:.1f}" height="{h}" rx="{h/2}" fill="#FFFFFF" fill-opacity="0.05" stroke="#FFFFFF" stroke-opacity="0.12"/>'
             + d + t), w
 
@@ -78,7 +79,7 @@ def chips(x, y, labels, gap=10, **kw):
     out = ""
     for l in labels:
         c, w = chip(x, y, l, **kw); out += c; x += w + gap
-    return out, x - gap
+    return out
 
 # Code colours
 KW, FN, STR, TXT, PUNCT, CMT = "#FF8A65", "#8EC5FF", "#FFD27A", "#E6EAF4", "#8A96B4", "#6F7B9A"
@@ -128,7 +129,7 @@ def banner():
     defs += mark.defs("m") + accent_grad("acc-h") + accent_grad("w-accent")
     x = 96
     body += placed_mark("m", x, 92, 112)
-    words, ww = wordmark(x + 136, 186, 116, INK, "w-accent")
+    words, _, _ = wordmark(x + 136, 186, 116, INK, "w-accent")
     body += words
     p, _ = P("/ˈɪn.fɪks/  ·  in + fx  ·  infix", "mono", 19, x + 2, 252, DIM, tracking=0.5)
     body += p
@@ -138,7 +139,7 @@ def banner():
     for i, line in enumerate(["A native agent engine, powered by fx,", "linked into your Rust application."]):
         p, _ = P(line, "regular", 22, x, 446 + i * 32, MUTED)
         body += p
-    c, _ = chips(x, 520, ["Rust SDK", "ACP", "Code mode", "BYOK", "Prebuilt"], size=16, h=38)
+    c = chips(x, 520, ["Rust SDK", "ACP", "Code mode", "BYOK", "Prebuilt"], size=16, h=38)
     body += c
     body += code_card(744, 84, 440, 472, "main.rs", RUST, size=16, lh=28)
     # shell strip inside the card
@@ -146,8 +147,10 @@ def banner():
     body += f'<line x1="744" y1="{sy}" x2="1184" y2="{sy}" stroke="#2A3556" stroke-width="2"/>'
     body += code_line(772, sy + 36, SHELL[0], 15)
     body += code_line(772, sy + 68, SHELL[1], 16) + code_line(772, sy + 96, SHELL[2], 16)
-    full = f'<g clip-path="url(#frame)">{body}</g>'
-    write("infx-poster", svg_doc(W, H, "INFX", "INFX: embed an agent like a database. A native agent engine, powered by fx, linked into your Rust application.", defs, full), W)
+    desc = "INFX: embed an agent like a database. A native agent engine, powered by fx, linked into your Rust application."
+    rounded = svg_doc(W, H, "INFX", desc, defs, f'<g clip-path="url(#frame)">{body}</g>')
+    # The PNG keeps square corners: social previews are shown on any background.
+    write("infx-poster", rounded, W, png_svg=svg_doc(W, H, "INFX", desc, defs, body))
 
 # ---- poster (portrait) ---------------------------------------------------
 FEATURES = [
@@ -175,8 +178,8 @@ def poster():
     defs += '<radialGradient id="halo" cx="0.5" cy="0.5" r="0.5"><stop offset="0" stop-color="#FF6A3D" stop-opacity="0.35"/><stop offset="1" stop-color="#FF6A3D" stop-opacity="0"/></radialGradient>'
     body += f'<circle cx="{cx}" cy="172" r="210" fill="url(#halo)"/>'
     body += placed_mark("m", cx - 100, 72, 200)
-    _, ww = wordmark(0, 0, 124, INK, "w-accent")
-    words, _ = wordmark(cx - ww / 2, 410, 124, INK, "w-accent")
+    _, ww, _ = wordmark(0, 0, 124, INK, "w-accent")
+    words, _, _ = wordmark(cx - ww / 2, 410, 124, INK, "w-accent")
     body += words
     p, _ = P("/ˈɪn.fɪks/  ·  in + fx  ·  infix", "mono", 21, cx, 458, DIM, anchor="middle", tracking=0.5)
     body += p
@@ -197,7 +200,7 @@ def poster():
     body += f'<line x1="72" y1="{H-92}" x2="{W-72}" y2="{H-92}" stroke="#FFFFFF" stroke-opacity="0.08" stroke-width="2"/>'
     p, _ = P("github.com/acking-you/infx", "semi", 22, 72, H - 48, INK)
     body += p
-    p, _ = P("Rust  ·  Apache-2.0  ·  powered by fx", "regular", 20, W - 72, H - 48, DIM, anchor="end")
+    p, _ = P("Rust · Apache-2.0 · powered by fx", "regular", 20, W - 72, H - 48, DIM, anchor="end")
     body += p
     write("infx-poster-portrait", svg_doc(W, H, "INFX poster", "INFX: embed an agent like a database. In-process engine, one live runtime, code mode, bring your own key.", defs, body), W)
 

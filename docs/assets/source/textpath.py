@@ -1,5 +1,6 @@
 """Shape text with HarfBuzz and emit SVG path data (text outlined)."""
 import functools
+import os
 import re
 import uharfbuzz as hb
 from fontTools.ttLib import TTFont
@@ -17,6 +18,8 @@ FONTS = {
 @functools.lru_cache(None)
 def _load(name):
     path = FONTS[name]
+    if not os.path.exists(path):
+        raise SystemExit(f"font not found: {path} (edit FONTS in textpath.py)")
     blob = hb.Blob.from_file_path(path)
     face = hb.Face(blob)
     font = hb.Font(face)
@@ -34,9 +37,6 @@ def shape(text, name, size, tracking=0.0):
         out.append((order[info.codepoint], x + pos.x_offset * scale, pos.y_offset * scale))
         x += pos.x_advance * scale + tracking
     return out, x - tracking, scale
-
-def width(text, name, size, tracking=0.0):
-    return shape(text, name, size, tracking)[1]
 
 def path(text, name, size, x, y, tracking=0.0, anchor="start"):
     glyphs, w, scale = shape(text, name, size, tracking)

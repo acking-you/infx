@@ -7,6 +7,7 @@ each change needs.
 ## Check a change
 
 ```sh
+python3 scripts/prepare-native.py
 cargo fmt --all --check
 cargo fmt --manifest-path examples/notebook/Cargo.toml --check
 cargo clippy --workspace --all-targets --locked -- -D warnings

@@ -2,7 +2,7 @@
 
 ## From 0.1 to 0.2
 
-INFX 0.2.0 links fx v0.0.23. It adds code mode and an ACP listener that
+INFX 0.2.0 links fx v0.0.23. It adds code mode, and the ACP listener now
 requires a token. The API is early and may change in future 0.x releases.
 
 ```toml

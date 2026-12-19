@@ -91,7 +91,8 @@ infx run "Explain this workspace" \
 
 BYOK uses the OpenAI Responses protocol; an endpoint that implements only Chat
 Completions is not sufficient. See [the `infx` command](docs/cli.md) for every
-option, and [providers](docs/providers.md) for Codex and Grok sign-in.
+option, and [providers](docs/providers.md) for signing in to Codex or Grok,
+which the CLI can then use with `--provider` and the same `--state-dir`.
 
 ## Tools, in the loop and in bash
 
@@ -131,7 +132,10 @@ async fn share_session(harness: infx::Harness) -> infx::Result<()> {
 ```
 
 ```sh
-infx acp --stdio --listen 127.0.0.1:7788 --workspace . --state-dir ./agent-state
+# Serve ACP on a loopback listener; it runs until Ctrl-C.
+infx acp --listen 127.0.0.1:7788 --workspace . --state-dir ./agent-state
+
+# In another terminal, or as an ACP client's command: bridge stdio to it.
 infx acp --connect 127.0.0.1:7788 --token-file ./agent-state/acp-7788.token
 ```
 
@@ -155,9 +159,10 @@ behavior, lifecycle details, and PowerShell instructions for seven applications:
 | [Device authorization](crates/infx/examples/oauth.rs) | Codex/Grok login from another device, expiration and cancellation |
 | [ACP service](crates/infx/examples/acp.rs) | SDK-owned session shared over stdio and a listener |
 
-For a complete application, try [INFX Notebook](examples/notebook/README.md).
-It depends on the crates.io version, reads real Markdown notes through a Rust
-tool, streams cited answers, and restores conversations after a process restart.
+For a complete application, try [INFX Notebook](examples/notebook/README.md). It
+depends on `infx` 0.2.0 from crates.io, with no path dependency, reads real
+Markdown notes through a Rust tool, streams cited answers, and restores
+conversations after a process restart.
 
 ## Upgrading from 0.1
 
@@ -191,7 +196,7 @@ Building fx from source with Zig 0.17.1 is an explicit option. See
 
 ## Documentation
 
-| Guide | |
+| Guide | Covers |
 | --- | --- |
 | [Rust SDK guide](docs/sdk.md) | Harnesses, sessions, streaming, control surface |
 | [Application tools and code mode](docs/tools-and-code-mode.md) | Rust tools and `fxtool` |

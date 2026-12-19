@@ -33,7 +33,7 @@ infx run "Explain this workspace" \
 | `--workspace <PATH>` | Working directory (default: current directory) |
 | `--state-dir <PATH>` | Persistent profile directory (default: temporary) |
 | `--model <MODEL>` | Provider model ID |
-| `--provider <PROVIDER>` | `gateway`, `codex`, or `grok` |
+| `--provider <PROVIDER>` | `gateway` (bring your own key, the default), `codex`, or `grok` |
 | `--base-url <URL>` | Responses-compatible provider base URL |
 | `--api-key-env <NAME>` | Read the API key from the named environment variable |
 | `--no-native-tools` | Disable built-in tools |
@@ -42,8 +42,12 @@ infx run "Explain this workspace" \
 | `--listen <ADDRESS>` | `acp` only: also serve ACP over loopback TCP |
 | `--connect <ADDRESS>` | `acp` only: bridge stdio to an existing listener |
 | `--token-file <PATH>` | `acp` only. Listener token: written by `--listen` (default: `<state-dir>/acp-<PORT>.token`), read by `--connect` (default: the `INFX_ACP_TOKEN` variable) |
-| `--help` | Print help |
+| `--help`, `-h` | Print help |
 | `--version` | Print the version and the native fx revision |
+
+The CLI has no sign-in command. Sign in to Codex or Grok through the SDK or an
+ACP client with the same `--state-dir` (see [providers](providers.md)), then
+pass `--provider codex` or `--provider grok`.
 
 `infx acp --connect` takes only `--token-file`, since the listener's harness
 has its own options. Diagnostics go to stderr; in ACP mode stdout contains only
