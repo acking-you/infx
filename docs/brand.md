@@ -52,7 +52,8 @@ python3 docs/assets/source/build.py docs/assets
 [`palettes.py`](assets/source/palettes.py) defines the colors. The script
 uses `paper`; `ember` (the first orange design), `ocean`, and `terminal` are
 kept as alternatives and can be previewed with
-`python3 docs/assets/source/build.py /tmp/preview ocean`.
+`python3 docs/assets/source/build.py /tmp/preview ocean`. Only `paper` is tuned
+for the light-background logo; the others' accents are too pale on white.
 
 The committed files were built with cairosvg 2.9.1, fonttools 4.69.1,
 uharfbuzz 0.57.0, Inter 4.0 and DejaVu Sans Mono 2.37; other versions may
