@@ -1,0 +1,71 @@
+# Development and releases
+
+Read [AGENTS.md](../AGENTS.md) before contributing. It sets the ownership
+boundaries between the Rust crates and the fx engine, and the verification
+each change needs.
+
+## Check a change
+
+```sh
+cargo fmt --all --check
+cargo fmt --manifest-path examples/notebook/Cargo.toml --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --all-targets --locked
+cargo doc --workspace --no-deps --locked
+cargo build --examples --locked
+python3 scripts/smoke-examples.py --examples target/debug/examples
+```
+
+## What the tests cover
+
+Integration tests use the actual native library and local protocol fixtures.
+They cover model streaming, independent credentials, Rust tools, native shell
+execution, shared ACP/SDK sessions, cancellation, BYOK persistence, and Codex/Grok
+OAuth. The CI matrix runs the released native libraries on Linux and macOS for both
+supported architectures, and on Windows x86_64 MSVC, without installing Zig or
+checking out fx. Every runner executes the same SDK integration tests and CLI
+workflow and runnable examples. Separate Linux and Windows jobs verify automatic compiler provisioning
+and source builds. Linux x86_64 and Windows check the minimum Rust version.
+
+## What CI runs
+
+Every push runs CI. On a branch other than `main` it runs only the jobs the
+change needs (`scripts/ci_scope.py`): a change under `docs/` runs nothing, a
+Rust change runs the native matrix and the package check, and the slower source
+builds run only when `vendor/fx`, `crates/infx-sys`, a crate's `Cargo.toml` or
+a script they use (`scripts/smoke-*.py`, `pin-zig.py`, `bundle-native.py`)
+changes. A push to `main`, a manual
+run and a change to CI or to `Cargo.toml`/`Cargo.lock` run everything. Changes
+are counted from the branch's last passing run; `main`'s tip or a pull
+request's base is used only if CI passed on that commit, else everything runs.
+The fx feature branch also runs its own Full CI and packaged C ABI smoke tests.
+
+## Prepare a release
+
+```sh
+python3 scripts/prepare-native.py --all
+python3 scripts/bundle-native.py
+python3 scripts/verify-packages.py
+```
+
+The verifier assembles all seven `.crate` files, checks package builds through a
+local registry substitute, and runs an ordinary consumer and the packaged CLI
+offline with Zig disabled. It writes the verified artifacts to
+`target/verified-packages`. No command above publishes a crate. Publish the five
+platform crates before `infx-sys`, then `infx`, only after release verification.
+After publishing, run `python3 scripts/verify-registry.py` to build and exercise
+a notebook copy with a fresh Cargo cache and actual crates.io dependencies.
+The manually dispatched **Published crate verification** workflow repeats this
+on all five release targets. No registry credentials are needed for that check.
+
+## Update the engine
+
+To update the engine release, update `crates/infx-sys/native-release.json` with
+the release tag and its exact revision, advance `vendor/fx` to that revision,
+and run `python3 scripts/prepare-native.py --all --record`. Review the resulting
+checksums and repeat package and platform CI before publication.
+Engine commits must be published before the parent repository advances its
+submodule pointer.
+
+The full release checklist, including publication order and registry
+verification, is in [the INFX release record](infx-rename-followups.md#release-procedure).
