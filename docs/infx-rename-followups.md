@@ -14,9 +14,9 @@
 - The README and notebook guide explain how to keep using an existing
   `.harnel-state` profile with `INFX_STATE_DIR`.
 
-The repository's release lock and submodule pin fx v0.0.23 (revision
-`d68b2b61`); see **INFX 0.2.0** below. The published 0.1.0 crates still
-contain fx v0.0.10.
+The published 0.2.0 crates contain fx v0.0.23 (revision `d68b2b61`), which the
+repository's release lock and submodule pin; see **INFX 0.2.0** below. The
+0.1.0 crates still contain fx v0.0.10.
 
 ## Publication
 
@@ -68,6 +68,11 @@ to `target/verified-packages` and exercises the SDK, CLI, examples, and notebook
 through an offline registry substitute, without Zig. `--source-build` then
 builds the packaged `infx-sys` from its bundle with a provisioned Zig, which
 is the check that the bundle left out no file the build needs.
+
+Use the official toolchain's Cargo for these commands and for publication.
+`verify-packages.py` passes `--target-dir`, and a Cargo that ignores it and
+always builds in `./target`, as the huacnlee/cargo fork does, leaves the
+packages where the script does not look.
 
 ### 2. Publish in dependency order
 
@@ -144,8 +149,9 @@ its changes ship in 0.2.0.
 
 ## INFX 0.2.0
 
-The Rust packages are version 0.2.0; they are not published. They link fx
-v0.0.23 (revision `d68b2b61`), source builds use Zig 0.17.1, and the release
+The seven `infx` 0.2.0 crates were published to crates.io on December 19, 2026
+(UTC), with maintainer authorization. They link fx v0.0.23 (revision
+`d68b2b61`), and source builds use Zig 0.17.1. The release
 adds code mode (`Builder::code_mode`, `Harness::code_mode`,
 `infx --no-code-mode`) and an ACP listener that keeps serving after failed
 accepts, requires a per-listener token, and answers peers whose input ended.
@@ -154,8 +160,28 @@ The token is a breaking change to the ACP wire protocol and to
 the harness options, such as `--stdio` or `--workspace`, which 0.1 ignored
 there.
 
-Before publishing 0.2.0, follow **Release procedure** on the exact parent
-revision: CI on all five targets, `verify-packages.py`, publication with
-maintainer authorization, then `verify-registry.py` and **Published crate
-verification**. The notebook depends on `infx = "0.2.0"`, so it builds from
-crates.io only after publication; `verify-packages.py` builds it before then.
+The crates come from two revisions, because crates.io refused the first
+`infx-sys` upload:
+
+- The five platform crates were published from `08036c0`, which the `v0.2.0`
+  tag names. Parent CI passed on all five targets for that revision, in
+  prebuilt, source, and packaged-consumer jobs (run 50007297977), and
+  `verify-packages.py` passed on it before publication.
+- `infx-sys` from that revision was 10,717,484 bytes, and crates.io accepts a
+  package of at most 10 MiB (`413 Payload Too Large`). Pull request #17 made
+  the bundle hold only the fx sources that `zig build libfx` reads, which
+  brought the package to 7,083,965 bytes.
+- `infx-sys` and `infx` were published from `3678ef6`, the merge of #17. It
+  differs from `08036c0` in the two packaging scripts and in documentation;
+  the Rust sources, manifests, and release lock are the same, and the
+  platform crates packaged from either revision have the same payloads.
+  Parent CI passed on all five targets for `3678ef6` (run 50512875824), and
+  `verify-packages.py --source-build` passed on it before publication.
+- After publication, `verify-registry.py` passed on aarch64 macOS, and
+  **Published crate verification** passed on all five targets (run
+  50514850112).
+
+Verification and publication ran with the official Rust 1.100.0 toolchain.
+The notebook depends on `infx = "0.2.0"` and now builds from crates.io. The
+GitHub release is
+[INFX 0.2.0](https://github.com/acking-you/infx/releases/tag/v0.2.0).
