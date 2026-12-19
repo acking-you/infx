@@ -8,21 +8,21 @@ and steer one live turn together.
 ## From Rust
 
 ```rust,no_run
-# async fn example(harness: infx::Harness) -> infx::Result<()> {
-let session = harness.session().await?;
-let listener = harness.listen("127.0.0.1:7788".parse().unwrap()).await?;
-// Clients prove access with the listener's token; hand it over privately.
-let token_file = harness.state_dir().join("acp-7788.token");
-listener.write_token_file(&token_file)?;
+async fn share_session(harness: infx::Harness) -> infx::Result<()> {
+    let session = harness.session().await?;
+    let listener = harness.listen("127.0.0.1:7788".parse().unwrap()).await?;
+    // Clients prove access with the listener's token; hand it over privately.
+    let token_file = harness.state_dir().join("acp-7788.token");
+    listener.write_token_file(&token_file)?;
 
-// An ACP client can now control the session created by the SDK.
-let status = session.status().await?;
-println!("{status}");
+    // An ACP client can now control the session created by the SDK.
+    let status = session.status().await?;
+    println!("{status}");
 
-listener.remove_token_file(&token_file)?;
-listener.shutdown().await?; // Detach clients; keep the harness alive.
-harness.shutdown().await
-# }
+    listener.remove_token_file(&token_file)?;
+    listener.shutdown().await?; // Detach clients; keep the harness alive.
+    harness.shutdown().await
+}
 ```
 
 ## From the CLI

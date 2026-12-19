@@ -38,10 +38,10 @@ infx run "Explain this workspace" \
 | `--api-key-env <NAME>` | Read the API key from the named environment variable |
 | `--no-native-tools` | Disable built-in tools |
 | `--no-code-mode` | Commands get no `fxtool` to call the agent's tools |
-| `--stdio` | Serve ACP on stdin/stdout (default without `--listen`) |
-| `--listen <ADDRESS>` | Also serve ACP over loopback TCP |
-| `--connect <ADDRESS>` | Bridge stdio to an existing listener |
-| `--token-file <PATH>` | Listener token: written by `--listen` (default: `<state-dir>/acp-<PORT>.token`), read by `--connect` (default: the `INFX_ACP_TOKEN` variable) |
+| `--stdio` | `acp` only: serve ACP on stdin/stdout (default without `--listen`) |
+| `--listen <ADDRESS>` | `acp` only: also serve ACP over loopback TCP |
+| `--connect <ADDRESS>` | `acp` only: bridge stdio to an existing listener |
+| `--token-file <PATH>` | `acp` only. Listener token: written by `--listen` (default: `<state-dir>/acp-<PORT>.token`), read by `--connect` (default: the `INFX_ACP_TOKEN` variable) |
 | `--help` | Print help |
 | `--version` | Print the version and the native fx revision |
 

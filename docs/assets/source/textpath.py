@@ -1,5 +1,6 @@
 """Shape text with HarfBuzz and emit SVG path data (text outlined)."""
 import functools
+import re
 import uharfbuzz as hb
 from fontTools.ttLib import TTFont
 from fontTools.pens.svgPathPen import SVGPathPen
@@ -7,14 +8,10 @@ from fontTools.pens.transformPen import TransformPen
 
 FONTS = {
     "display-bold": "/usr/share/fonts/opentype/inter/InterDisplay-Bold.otf",
-    "display-xbold": "/usr/share/fonts/opentype/inter/InterDisplay-ExtraBold.otf",
-    "display-semi": "/usr/share/fonts/opentype/inter/InterDisplay-SemiBold.otf",
-    "bold": "/usr/share/fonts/opentype/inter/Inter-Bold.otf",
     "semi": "/usr/share/fonts/opentype/inter/Inter-SemiBold.otf",
     "medium": "/usr/share/fonts/opentype/inter/Inter-Medium.otf",
     "regular": "/usr/share/fonts/opentype/inter/Inter-Regular.otf",
     "mono": "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
-    "mono-bold": "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf",
 }
 
 @functools.lru_cache(None)
@@ -51,6 +48,5 @@ def path(text, name, size, x, y, tracking=0.0, anchor="start"):
         tp = TransformPen(pen, (scale, 0, 0, -scale, x + gx, y - gy))
         gs[g].draw(tp)
     d = pen.getCommands()
-    # round numbers to keep files small
-    import re
+    # Round numbers to keep files small.
     return re.sub(r"-?\d+\.\d+", lambda m: f"{float(m.group()):.1f}".rstrip("0").rstrip("."), d), w

@@ -36,8 +36,8 @@ infx = "0.2.0"
 
 ## From Harnel
 
-INFX was first published as `harnel` 0.1.0. The API is unchanged; only names
-moved:
+INFX was first published as `harnel` 0.1.0. `infx` 0.1.0 has the same API;
+only names moved. To go on to 0.2, follow *From 0.1 to 0.2* above.
 
 | Before | After |
 | --- | --- |

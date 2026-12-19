@@ -1,8 +1,8 @@
 # Rust SDK guide
 
 A `Harness` owns one embedded fx engine. Build it once, open a session, and
-send prompts. Clones of a harness share its engine; separate harnesses are
-fully independent.
+send prompts. Clones of a harness share its engine; separate harnesses have independent
+configuration and state.
 
 ## Build a harness
 

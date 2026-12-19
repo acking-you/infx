@@ -3,9 +3,11 @@ All text is converted to outlines so the SVGs render identically everywhere."""
 import os, sys
 import cairosvg
 import mark
-from textpath import path, width
+from textpath import path
 
-OUT = sys.argv[1] if len(sys.argv) > 1 else "out/final"
+if len(sys.argv) != 2:
+    sys.exit("usage: build.py OUTPUT_DIR")
+OUT = sys.argv[1]
 os.makedirs(OUT, exist_ok=True)
 INK, MUTED, DIM = "#EEF1F8", "#A9B3CC", "#7F8AA8"
 NAVY = "#0B1020"
@@ -49,19 +51,18 @@ def lockup(in_fill, name, desc):
     size, x0 = 200, 296
     words, w = wordmark(x0, 200, size, in_fill, "w-accent")
     W = int(x0 + w + 8)
-    defs = mark.defs("m") + accent_grad("w-accent", x1=str(x0 + 0.5 * w * 0.5), y1="0", x2=str(x0 + w), y2="0", units="userSpaceOnUse")
+    defs = mark.defs("m") + accent_grad("w-accent", x1=str(x0 + w / 4), y1="0", x2=str(x0 + w), y2="0", units="userSpaceOnUse")
     write(name, svg_doc(W, 256, "INFX", desc, defs, placed_mark("m", 0, 0, 256) + words), W * 2)
 
 lockup(INK, "infx-logo-dark", "INFX logo for dark backgrounds.")
 lockup(NAVY, "infx-logo-light", "INFX logo for light backgrounds.")
 
 # ---- shared backdrop ----------------------------------------------------
-def backdrop(w, h, glow_a=(0.30, 0.40), glow_b=(0.78, 0.62), radius=28):
-    defs = (f'<linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0A0F1E"/><stop offset="1" stop-color="#121A38"/></linearGradient>'
+def backdrop(w, h, glow_a=(0.30, 0.40), glow_b=(0.78, 0.62)):
+    defs = (f'<linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0A0F1E"/><stop offset="1" stop-color="#121937"/></linearGradient>'
             f'<radialGradient id="ga" cx="{glow_a[0]}" cy="{glow_a[1]}" r="0.5"><stop offset="0" stop-color="#FF6A3D" stop-opacity="0.18"/><stop offset="1" stop-color="#FF6A3D" stop-opacity="0"/></radialGradient>'
             f'<radialGradient id="gb" cx="{glow_b[0]}" cy="{glow_b[1]}" r="0.42"><stop offset="0" stop-color="#7C5CFF" stop-opacity="0.22"/><stop offset="1" stop-color="#7C5CFF" stop-opacity="0"/></radialGradient>'
-            f'<pattern id="dots" width="32" height="32" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="1.2" fill="#FFFFFF" fill-opacity="0.06"/></pattern>'
-            f'<clipPath id="frame"><rect width="{w}" height="{h}" rx="{radius}"/></clipPath>')
+            f'<pattern id="dots" width="32" height="32" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="1.2" fill="#FFFFFF" fill-opacity="0.06"/></pattern>')
     body = (f'<rect width="{w}" height="{h}" fill="url(#bg)"/><rect width="{w}" height="{h}" fill="url(#dots)"/>'
             f'<rect width="{w}" height="{h}" fill="url(#ga)"/><rect width="{w}" height="{h}" fill="url(#gb)"/>')
     return defs, body
@@ -88,11 +89,11 @@ def code_line(x, y, parts, size=17):
         p, w = P(text, "mono", size, x, y, color); out += p; x += w
     return out
 
-def code_card(x, y, w, h, title, lines, size=17, lh=30, footer=None):
+def code_card(x, y, w, h, title, lines, size=17, lh=30):
     body = (f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="20" fill="#0E1429" fill-opacity="0.92" stroke="#2A3556" stroke-width="2"/>'
             f'<line x1="{x}" y1="{y+44}" x2="{x+w}" y2="{y+44}" stroke="#2A3556" stroke-width="2"/>')
-    for i, c in enumerate(["#3A4466", "#3A4466", "#3A4466"]):
-        body += f'<circle cx="{x+26+i*20}" cy="{y+22}" r="6" fill="{c}"/>'
+    for i in range(3):
+        body += f'<circle cx="{x+26+i*20}" cy="{y+22}" r="6" fill="#3A4466"/>'
     t, _ = P(title, "mono", 15, x + w / 2, y + 28, "#7F8AA8", anchor="middle")
     body += t
     cy = y + 44 + 40
@@ -100,7 +101,7 @@ def code_card(x, y, w, h, title, lines, size=17, lh=30, footer=None):
         if parts:
             body += code_line(x + 28, cy, parts, size)
         cy += lh
-    return body, cy
+    return body
 
 RUST = [
     [("let ", KW), ("harness ", TXT), ("= ", PUNCT), ("Harness", FN), ("::", PUNCT), ("builder", FN), ("(dir)", TXT)],
@@ -123,6 +124,7 @@ SHELL = [
 def banner():
     W, H = 1280, 640
     defs, body = backdrop(W, H)
+    defs += f'<clipPath id="frame"><rect width="{W}" height="{H}" rx="28"/></clipPath>'
     defs += mark.defs("m") + accent_grad("acc-h") + accent_grad("w-accent")
     x = 96
     body += placed_mark("m", x, 92, 112)
@@ -138,8 +140,7 @@ def banner():
         body += p
     c, _ = chips(x, 520, ["Rust SDK", "ACP", "Code mode", "BYOK", "Prebuilt"], size=16, h=38)
     body += c
-    card, _ = code_card(744, 84, 440, 472, "main.rs", RUST, size=16, lh=28)
-    body += card
+    body += code_card(744, 84, 440, 472, "main.rs", RUST, size=16, lh=28)
     # shell strip inside the card
     sy = 84 + 472 - 136
     body += f'<line x1="744" y1="{sy}" x2="1184" y2="{sy}" stroke="#2A3556" stroke-width="2"/>'
@@ -156,7 +157,7 @@ FEATURES = [
     ("Bring your own key", ["OpenAI Responses endpoints, or", "Codex and Grok sign-in."]),
 ]
 
-def feature_card(x, y, w, h, title, lines, idx):
+def feature_card(x, y, w, h, title, lines):
     body = f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="22" fill="#FFFFFF" fill-opacity="0.045" stroke="#FFFFFF" stroke-opacity="0.10"/>'
     body += f'<rect x="{x+28}" y="{y+30}" width="34" height="6" rx="3" fill="url(#acc-h)"/>'
     t, _ = P(title, "display-bold", 30, x + 28, y + 76, "#F6F7FB", tracking=-0.3)
@@ -168,7 +169,7 @@ def feature_card(x, y, w, h, title, lines, idx):
 
 def poster():
     W, H = 1080, 1350
-    defs, body = backdrop(W, H, glow_a=(0.5, 0.15), glow_b=(0.5, 0.80), radius=0)
+    defs, body = backdrop(W, H, glow_a=(0.5, 0.15), glow_b=(0.5, 0.80))
     defs += mark.defs("m") + accent_grad("acc-h") + accent_grad("w-accent")
     cx = W / 2
     defs += '<radialGradient id="halo" cx="0.5" cy="0.5" r="0.5"><stop offset="0" stop-color="#FF6A3D" stop-opacity="0.35"/><stop offset="1" stop-color="#FF6A3D" stop-opacity="0"/></radialGradient>'
@@ -187,7 +188,7 @@ def poster():
     gx, gy, gh, gap = 72, 758, 172, 20
     gw = (W - 144 - gap) / 2
     for i, (t, ls) in enumerate(FEATURES):
-        body += feature_card(gx + (i % 2) * (gw + gap), gy + (i // 2) * (gh + gap), gw, gh, t, ls, i)
+        body += feature_card(gx + (i % 2) * (gw + gap), gy + (i // 2) * (gh + gap), gw, gh, t, ls)
     sy = gy + 2 * gh + gap + 28
     body += f'<rect x="72" y="{sy}" width="{W-144}" height="76" rx="18" fill="#0E1429" stroke="#2A3556" stroke-width="2"/>'
     body += code_line(104, sy + 48, [("$ ", PUNCT), ("cargo ", FN), ("add ", TXT), ("infx", STR)], 26)

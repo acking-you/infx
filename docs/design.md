@@ -52,6 +52,5 @@ rules contributors follow to keep these boundaries.
 - **X**: the open end. Any application, any host, any boundary the agent needs
   to reach.
 
-
-The [logo](brand.md) draws the same idea: an *i* and an *X* woven together,
-the engine threaded through the host.
+The [logo](brand.md) draws the same idea: an *i* with the engine's stroke
+inserted between its dot and its stem.

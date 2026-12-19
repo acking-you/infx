@@ -6,23 +6,23 @@ saved in the harness's profile, and SDK and ACP callers share the same login
 jobs.
 
 ```rust,no_run
-# async fn example(harness: infx::Harness) -> infx::Result<()> {
-use infx::Provider;
+async fn sign_in(harness: infx::Harness) -> infx::Result<()> {
+    use infx::Provider;
 
-// Validate, persist, and activate a BYOK URL/key pair.
-harness.configure_provider("https://your-provider.example/v1", "your-key").await?;
+    // Validate, persist, and activate a BYOK URL/key pair.
+    harness.configure_provider("https://your-provider.example/v1", "your-key").await?;
 
-// Both Codex and Grok default to device-code authorization.
-let login = harness.login(Provider::Codex).await?;
-println!("Open {} and enter {}", login["verificationUri"], login["userCode"]);
+    // Both Codex and Grok default to device-code authorization.
+    let login = harness.login(Provider::Codex).await?;
+    println!("Open {} and enter {}", login["verificationUri"], login["userCode"]);
 
-// The user can authorize from a browser on another device.
-let status = harness.login_status().await?;
-if status["state"] == "succeeded" {
-    harness.switch_provider(Provider::Codex).await?;
+    // The user can authorize from a browser on another device.
+    let status = harness.login_status().await?;
+    if status["state"] == "succeeded" {
+        harness.switch_provider(Provider::Codex).await?;
+    }
+    Ok(())
 }
-# Ok(())
-# }
 ```
 
 ## Bring your own key

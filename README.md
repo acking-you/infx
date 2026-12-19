@@ -113,21 +113,21 @@ Turn it off with `.code_mode(false)` or `infx --no-code-mode`. See
 ## Share a live session over ACP
 
 ```rust,no_run
-# async fn example(harness: infx::Harness) -> infx::Result<()> {
-let session = harness.session().await?;
-let listener = harness.listen("127.0.0.1:7788".parse().unwrap()).await?;
-// Clients prove access with the listener's token; hand it over privately.
-let token_file = harness.state_dir().join("acp-7788.token");
-listener.write_token_file(&token_file)?;
+async fn share_session(harness: infx::Harness) -> infx::Result<()> {
+    let session = harness.session().await?;
+    let listener = harness.listen("127.0.0.1:7788".parse().unwrap()).await?;
+    // Clients prove access with the listener's token; hand it over privately.
+    let token_file = harness.state_dir().join("acp-7788.token");
+    listener.write_token_file(&token_file)?;
 
-// An ACP client can now control the session created by the SDK.
-let status = session.status().await?;
-println!("{status}");
+    // An ACP client can now control the session created by the SDK.
+    let status = session.status().await?;
+    println!("{status}");
 
-listener.remove_token_file(&token_file)?;
-listener.shutdown().await?; // Detach clients; keep the harness alive.
-harness.shutdown().await
-# }
+    listener.remove_token_file(&token_file)?;
+    listener.shutdown().await?; // Detach clients; keep the harness alive.
+    harness.shutdown().await
+}
 ```
 
 ```sh
@@ -170,7 +170,8 @@ tool, streams cited answers, and restores conversations after a process restart.
 - Commands get `fxtool` by default, and new sessions go to fx's v2 store;
   sessions saved by 0.1 still load.
 
-[Upgrading](docs/upgrading.md) lists every change, and the rename from Harnel.
+[Upgrading](docs/upgrading.md) lists the breaking and behavior changes, and the
+rename from Harnel.
 
 ## Platforms
 
@@ -206,9 +207,10 @@ Building fx from source with Zig 0.17.1 is an explicit option. See
 ## Why INFX
 
 Applications should be able to add an agent as easily as they add an embedded
-database. INFX brings the qualities that make SQLite useful to the agent
-harness: a small native runtime, a direct library interface, explicit
-ownership of state, and no mandatory service to operate. It reuses fx's Zig
+database. INFX aims to bring the qualities that make SQLite useful to the
+agent harness: a small native runtime, a direct library interface, explicit
+ownership of state, and no mandatory service to operate. This is the product
+direction, not a claim of SQLite's size or maturity; see [design](docs/design.md). It reuses fx's Zig
 implementation instead of maintaining a second agent loop; Rust ergonomics,
 transport attachment, and distribution belong here.
 
