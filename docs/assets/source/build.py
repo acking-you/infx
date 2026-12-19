@@ -212,7 +212,7 @@ def poster():
     sy = gy + 2 * gh + gap + 28
     body += f'<rect x="72" y="{sy}" width="{W-144}" height="76" rx="18" fill="{CARD["fill"]}" stroke="{CARD["line"]}" stroke-width="2"/>'
     body += code_line(104, sy + 48, [("$ ", PUNCT), ("cargo ", FN), ("add ", TXT), ("infx", STR)], 26)
-    p, _ = P("Linux · macOS · Windows · no Zig, no service", "medium", 20, W - 104, sy + 45, DIM, anchor="end")
+    p, _ = P("Linux · macOS · Windows · no Zig, no service", "medium", 20, W - 104, sy + 45, CARD["title"], anchor="end")
     body += p
     body += f'<line x1="72" y1="{H-92}" x2="{W-72}" y2="{H-92}" stroke="{PAL["divider"][0]}" stroke-opacity="{PAL["divider"][1]}" stroke-width="2"/>'
     p, _ = P("github.com/acking-you/infx", "semi", 22, 72, H - 48, TEXT)
