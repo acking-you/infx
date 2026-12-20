@@ -108,3 +108,49 @@ async fn native_turn_streams_and_isolates_provider_credentials() {
     .await
     .expect("native model turn timed out");
 }
+
+/// fx sends a key only to an endpoint it accepts: https, or http on this
+/// machine. Any other base URL is refused when the harness is built, with
+/// the rule, instead of the key going to another endpoint.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_base_url_fx_will_not_use_is_refused_with_the_rule() {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let workspace = tempfile::tempdir().unwrap();
+        let build = |url: &'static str| {
+            Harness::builder(workspace.path())
+                .native_tools(false)
+                .model("openai/gpt-5")
+                .api_key("test-key")
+                .base_url(url)
+                .build()
+        };
+        let insecure = build("http://192.168.77.77:9/v1").await.err();
+        let insecure = insecure
+            .expect("a plain http endpoint on another machine")
+            .to_string();
+        assert!(insecure.contains("InsecureBaseUrl"), "{insecure}");
+        assert!(insecure.contains("https"), "{insecure}");
+        let invalid = build("not a url").await.err();
+        let invalid = invalid.expect("text that is no URL").to_string();
+        assert!(invalid.contains("InvalidBaseUrl"), "{invalid}");
+
+        // The same rule answers a pair configured on a running harness.
+        let model = support::Model::start(|_, _| support::text("answer")).await;
+        let harness = Harness::builder(workspace.path())
+            .native_tools(false)
+            .model("openai/gpt-5")
+            .api_key("test-key")
+            .base_url(&model.url)
+            .build()
+            .await
+            .unwrap();
+        let refused = harness
+            .configure_provider("http://192.168.77.77:9/v1", "other-key")
+            .await;
+        let refused = refused.expect_err("a refused pair").to_string();
+        assert!(refused.contains("https"), "{refused}");
+        harness.shutdown().await.unwrap();
+    })
+    .await
+    .expect("base URL checks timed out");
+}

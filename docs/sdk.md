@@ -37,6 +37,20 @@ INFX does not change the application's environment or working directory.
 Provider environment variables must be supplied explicitly through builder
 methods or `Builder::env`.
 
+A command the agent runs inherits the application's environment as it was
+when the harness was built, `HOME` included, with two differences:
+
+- Variables whose name starts with a provider prefix are left out: `FX_`,
+  `OPENAI_`, `GROK_`, `CODEX_`, `AI_GATEWAY_`, `VERCEL_`, `GEMINI_`,
+  `GOOGLE_`, `XAI_`, and `OPENROUTER_`.
+- `Builder::env` entries are added, except those with such a prefix, which
+  only fx reads. An entry replaces the application's value, so
+  `.env("MY_MODEL_KEY", "")` blanks a variable the application keeps a key in.
+
+The state directory, `api_key`, and `base_url` never reach a command. Paths
+that start with `~` and the home directory the model is told are the
+application's `HOME`, not the state directory.
+
 Shut a harness down explicitly, as above, so it can cancel work and wait for
 native cleanup.
 

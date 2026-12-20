@@ -22,6 +22,11 @@ getrandom.workspace = true
 [lints]
 workspace = true
 
+# Its own host program: `main` must see every start (tests/host_process.rs).
+[[test]]
+name = "host_process"
+harness = false
+
 
 [features]
 default = ["prebuilt"]

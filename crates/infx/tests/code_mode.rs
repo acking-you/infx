@@ -33,13 +33,12 @@ impl Tool for Lookup {
     }
 }
 
-/// A harness builder whose fx keeps `fxtool` in one folder for the whole
-/// test process: this cache folder, or, where fx does not trust it, another
-/// folder of its own that no harness removes. fx's tool bridge is one per
-/// process. On Linux and macOS it otherwise uses the `fxtool` under the
-/// home, the temporary state directory, of the harness that first started
-/// it, which goes when that harness shuts down. On Windows each bridge keeps
-/// `fxtool` in its own folder, so the cache folder does not matter there.
+/// A harness builder whose fx keeps `fxtool` in the build's own temporary
+/// folder, or, where fx does not trust that folder, in another of its own.
+/// fx's tool bridge is one per process, and on Linux and macOS it otherwise
+/// keeps `fxtool` in the cache folder of the user who runs the tests. On
+/// Windows each bridge keeps `fxtool` in its own folder, so the cache folder
+/// does not matter there.
 fn cached_builder(workspace: &std::path::Path) -> infx::Builder {
     Harness::builder(workspace).env(
         "XDG_CACHE_HOME",
@@ -47,48 +46,11 @@ fn cached_builder(workspace: &std::path::Path) -> infx::Builder {
     )
 }
 
-/// The text of the shell call's output in a model request, if it has one.
-fn shell_output(body: &Value) -> Option<String> {
-    body["input"]
-        .as_array()?
-        .iter()
-        .find(|item| item["type"] == "function_call_output")
-        .map(|item| item["output"].to_string())
-}
-
-/// A fake model that runs `command` once and then answers with the output it saw.
-async fn model_running(command: &'static str) -> support::Model {
-    support::Model::start(move |_, body| {
-        if body["tools"].to_string().contains("permission_decision") {
-            support::tool(
-                "permission_decision",
-                json!({"risk":"low","decision":"clear","rationale":"explicit test request"}),
-            )
-        } else if let Some(output) = shell_output(body) {
-            support::text(&format!("seen {output}"))
-        } else {
-            support::tool("exec_command", json!({"cmd":command,"login":false}))
-        }
-    })
-    .await
-}
-
-fn turn_requests(model: &support::Model) -> Vec<Value> {
-    model
-        .requests
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|(_, body)| !body["tools"].to_string().contains("permission_decision"))
-        .map(|(_, body)| body.clone())
-        .collect()
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_command_calls_an_application_tool_through_fxtool() {
     tokio::time::timeout(Duration::from_secs(60), async {
         // fxtool's own exit status, not tr's, in bash or zsh.
-        let model = model_running(
+        let model = support::running(
             "out=$(fxtool lookup_inventory '{\"sku\":\"demo\"}'); rc=$?; \
              printf '%s\\n' \"$out\" | tr = :; echo rc=$rc",
         )
@@ -113,7 +75,7 @@ async fn a_command_calls_an_application_tool_through_fxtool() {
         assert!(answer.text.contains("inventory:7"), "{}", answer.text);
         assert!(answer.text.contains("rc=0"), "{}", answer.text);
         assert_eq!(count.load(Ordering::SeqCst), 1);
-        let requests = turn_requests(&model);
+        let requests = support::turn_requests(&model);
         assert_eq!(requests.len(), 2);
         // The model is told about fxtool.
         assert!(requests[0].to_string().contains("fxtool"));
@@ -126,7 +88,7 @@ async fn a_command_calls_an_application_tool_through_fxtool() {
 /// Runs a turn whose command looks for fxtool, with code mode turned off at
 /// build time or on the running harness, and checks the command found none.
 async fn expect_no_fxtool(off_at_build: bool) {
-    let model = model_running(
+    let model = support::running(
         "command -v fxtool >/dev/null; echo found=$?; echo socket=${FX_TOOL_SOCKET-unset}",
     )
     .await;
@@ -152,7 +114,11 @@ async fn expect_no_fxtool(off_at_build: bool) {
         .unwrap();
     assert!(answer.text.contains("found=1"), "{}", answer.text);
     assert!(answer.text.contains("socket=unset"), "{}", answer.text);
-    assert!(!turn_requests(&model)[0].to_string().contains("fxtool"));
+    assert!(
+        !support::turn_requests(&model)[0]
+            .to_string()
+            .contains("fxtool")
+    );
     harness.shutdown().await.unwrap();
 }
 
@@ -200,7 +166,7 @@ async fn a_command_that_outlives_its_turn_gets_its_tool_answer() {
                     "permission_decision",
                     json!({"risk":"low","decision":"clear","rationale":"explicit test request"}),
                 )
-            } else if shell_output(body).is_some() {
+            } else if !support::tool_outputs(body).is_empty() {
                 support::text("started")
             } else {
                 support::tool(
@@ -258,9 +224,9 @@ fn last_prompt(body: &Value) -> String {
         .unwrap_or_default()
 }
 
-/// One process runs one tool bridge for all its harnesses. With a cache
-/// folder set, a harness whose temporary state directory is gone does not
-/// take `fxtool` from the others.
+/// One process runs one tool bridge for all its harnesses, and its `fxtool`
+/// belongs to none of them: a harness whose temporary state directory is
+/// gone does not take `fxtool` from the others.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn fxtool_outlives_another_temporary_harness() {
     tokio::time::timeout(Duration::from_secs(60), async {
@@ -372,7 +338,7 @@ async fn a_killed_commands_tool_call_is_taken_back() {
             "fxtool hanging_lookup '{{}}' & pid=$!; until [ -e '{}' ]; do sleep 0.1; done; kill $pid; wait $pid; echo killed",
             marker.display()
         );
-        let model = model_running(Box::leak(command.into_boxed_str())).await;
+        let model = support::running(Box::leak(command.into_boxed_str())).await;
         let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let harness = cached_builder(workspace.path())
             .tool(HangingLookup(dropped.clone(), marker))
@@ -404,4 +370,67 @@ async fn a_killed_commands_tool_call_is_taken_back() {
     })
     .await
     .expect("killed command turn timed out");
+}
+
+/// The first model request of the turn and the outputs of three direct
+/// calls to a read-only application tool, one call in each step.
+async fn three_direct_calls(code_mode: bool) -> (String, Vec<String>) {
+    let model = support::Model::start(|_, body| {
+        let calls = support::tool_outputs(body).len();
+        if calls < 3 {
+            support::tool_call(
+                &format!("call_{calls}"),
+                "lookup_inventory",
+                json!({"sku":"demo"}),
+            )
+        } else {
+            support::text("done")
+        }
+    })
+    .await;
+    let workspace = tempfile::tempdir().unwrap();
+    let harness = cached_builder(workspace.path())
+        .tool(Lookup(Arc::new(AtomicUsize::new(0))))
+        .code_mode(code_mode)
+        .model("openai/gpt-5")
+        .base_url(&model.url)
+        .api_key("test-key")
+        .build()
+        .await
+        .unwrap();
+    let answer = harness.session().await.unwrap().ask("Look it up").await;
+    assert_eq!(answer.unwrap().text, "done");
+    harness.shutdown().await.unwrap();
+    let requests = support::turn_requests(&model);
+    assert_eq!(requests.len(), 4);
+    (requests[0].to_string(), support::tool_outputs(&requests[3]))
+}
+
+/// fx tells the model which application tools a command can call, and the
+/// result that makes a third step of direct calls to one of them carries the
+/// command that makes the remaining calls in one step.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn repeated_direct_calls_get_the_command_that_loops() {
+    tokio::time::timeout(Duration::from_secs(60), async {
+        let (first, outputs) = three_direct_calls(true).await;
+        assert!(first.contains("fxtool lookup_inventory"), "{first}");
+        assert_eq!(outputs.len(), 3);
+        for output in &outputs[..2] {
+            assert!(!output.contains("Code mode:"), "{output}");
+        }
+        assert!(outputs[2].contains("inventory=7"), "{}", outputs[2]);
+        assert!(outputs[2].contains("Code mode:"), "{}", outputs[2]);
+        assert!(
+            outputs[2].contains("fxtool lookup_inventory"),
+            "{}",
+            outputs[2]
+        );
+
+        // With code mode off the model hears nothing of fxtool.
+        let (first, outputs) = three_direct_calls(false).await;
+        assert!(!first.contains("fxtool"), "{first}");
+        assert!(outputs.iter().all(|output| !output.contains("fxtool")));
+    })
+    .await
+    .expect("direct call turns timed out");
 }

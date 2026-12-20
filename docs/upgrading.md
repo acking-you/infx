@@ -32,6 +32,51 @@ release that carries them.
    provider's model list at the start, so a state directory that only has a
    saved model no longer starts the CLI this way. With `--model` the engine
    starts on the provider directly, as in 0.2.
+6. **Commands keep the application's `HOME`.** A command the agent runs
+   inherits the application's `HOME`; 0.2 set it to the state directory. `~`
+   in a tool's path and the home directory the model is told follow it. For
+   the old behavior, add `.env("HOME", state_dir)`.
+7. **Commands get no credentials.** A command no longer gets the harness's
+   API key and base URL, nor any variable with a provider prefix (`FX_`,
+   `OPENAI_`, `GROK_`, `CODEX_`, `AI_GATEWAY_`, `VERCEL_`, `GEMINI_`,
+   `GOOGLE_`, `XAI_`, `OPENROUTER_`), whether it comes from the application's
+   environment or from `Builder::env`; only fx reads those. `infx` also gives
+   commands an empty value for the variable `--api-key-env` names.
+8. **A base URL fx will not use is refused.** `build` and
+   `configure_provider` fail for a URL that is not `https`, or `http` on
+   `localhost`, `127.0.0.1`, or `[::1]`, and the error names the rule. With
+   such a URL, 0.2 built the harness and sent the key to `api.openai.com`.
+9. **Commands have no input.** A command that the model starts without a
+   terminal reads end-of-file from its standard input; 0.2 gave it a pipe that
+   nothing closed, so a program that read its input held the turn until fx
+   stopped waiting for it, 10 seconds by default.
+10. **Command results changed shape.** The result the model gets for a
+    command starts with `exit_code`, or `session_id` while the command runs,
+    and a long output keeps its start and end around a marker that counts the
+    omitted bytes. 0.2 kept only the start, which could hide the exit code.
+    A client that parsed these results as text sees the new order.
+
+### Behavior changes
+
+- fx tells the model which `read_only: true` application tools a command can
+  call with `fxtool`, and adds the command to a tool result that was too
+  large to read whole or that makes a third step of direct calls to one tool;
+  see [code mode](tools-and-code-mode.md#code-mode).
+- A running command's `tool_call_update` events come at most every 100 ms.
+  0.2 sent one for every chunk the command wrote, each with the whole output
+  so far, which could overflow a subscriber's queue.
+- `fxtool` prints its summary line on standard error for a command's first
+  three results only. 0.2 printed one for every call, which could fill a
+  loop's whole result.
+- In the `auto` permission mode, fx no longer starts the application's own
+  program a second time before it runs a routine command such as
+  `git status`.
+- In the `auto` permission mode, a command for which the model names a shell
+  always goes to the safety review.
+- `fxtool` now lives in the user's cache folder (`~/.cache/fx`,
+  `~/Library/Caches/fx`, or `$XDG_CACHE_HOME/fx`), not in a harness's state
+  directory, so a process with several temporary harnesses no longer needs
+  `XDG_CACHE_HOME`.
 
 ### Additions
 

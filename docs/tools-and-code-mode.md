@@ -58,6 +58,29 @@ executor. Built-in executor names cannot be replaced by application tools.
 The [custom tool example](../crates/infx/examples/custom_tool.rs) runs a
 complete inventory lookup against a real model.
 
+## Commands the agent runs
+
+With the built-in tools on, the agent runs shell commands in the workspace
+through fx's `exec_command`.
+
+- **Environment.** A command inherits the application's environment and
+  `HOME`, without the harness's key, endpoint, and state directory; see
+  [the SDK guide](sdk.md#build-a-harness).
+- **No input.** A command has no input unless the model asks for a terminal:
+  its standard input reads end-of-file. A program that reads its input, such
+  as `cat` or `rg PATTERN` with no path, ends at once instead of waiting.
+- **Result.** The model's result starts with the exit code, or with the
+  session ID of a command that is still running, and holds at most 16 KiB of
+  output. A longer output keeps its start and its end around a marker that
+  counts the omitted bytes and says how to read them.
+- **Updates.** While a command runs, its `tool_call_update` events carry new
+  output at most every 100 ms, not once for every chunk the command writes.
+- **Review.** In the `auto` permission mode, fx's safety review checks each
+  command before it runs, which is one more model request for each command.
+  `full-access` runs commands without it.
+
+fx never starts the application's own program a second time to run a command.
+
 ## Code mode
 
 Code mode is on by default on Linux, macOS, and Windows: every command the
@@ -72,7 +95,37 @@ fxtool lookup_inventory '{"sku":"keyboard"}' | jq .quantity
 
 The result goes to the command's standard output, so a large result can go to
 a file or a filter before the model reads it. Each call passes the same
-admission policy as a direct call.
+admission policy as a direct call. When its output is not a terminal, `fxtool`
+also prints one line on standard error that describes the shape of what it
+wrote, for a command's first three results; later calls of a loop print none.
+
+fx tells the model about `fxtool` in its instructions. Where commands run in
+Bash or Zsh, the instructions name up to eight of the application tools
+declared `read_only: true`, with a filter and a loop that call them, because a
+model that only reads about `fxtool` in general rarely uses it. fx also
+repeats the command on a tool result where it pays:
+
+- **A result too large to read whole.** A direct call returned a preview or a
+  cut result, or the result was refused as over the limit. The hint gives
+  `fxtool NAME '<same JSON arguments>' | jq '<filter>'`.
+- **A third step of direct calls.** The model called one tool directly in
+  three steps of a turn. The hint gives a loop that makes the remaining calls
+  in one command.
+
+A hint is one paragraph that starts with `Code mode:`, added to the text the
+model receives; the tool's result itself is unchanged. Only a `read_only: true`
+application tool gets one, since the hinted command runs the tool again
+without asking. On fourteen application-tool tasks with a Grok model in the
+`full-access` mode, the named instructions and the hints cut model requests by
+about 85 percent, tokens by about 70 percent, and wall time by about half,
+with every answer still correct.
+
+In the `auto` mode a command that calls `fxtool` is reviewed like any other
+command, while a direct call to a `read_only` tool is not. The same tasks
+there used about 70 percent fewer requests and 57 percent fewer tokens, but
+took as long as before, because each review is one more request to the
+session's model. Code mode saves time in `auto` only where one command
+replaces many direct calls.
 
 Turn it off with `.code_mode(false)` on the builder, with
 `harness.code_mode(false).await` for commands started after that call, or with
@@ -84,14 +137,11 @@ On Windows, fx runs commands in Git Bash, which rewrites arguments that look
 like paths; pass a tool's arguments on standard input there
 (`echo '{"sku":"keyboard"}' | fxtool lookup_inventory -`).
 
-One process runs one fx tool bridge for all its harnesses, and on Linux and
-macOS the bridge normally uses the `fxtool` in the cache folder of the harness
-whose command first started it, for as long as that folder exists:
-`$XDG_CACHE_HOME/fx` when that is an absolute path, otherwise a folder in that
-harness's state directory. A process that runs several harnesses with
-temporary state directories should set `XDG_CACHE_HOME`, in its own
-environment or with `.env(...)`, so commands do not lose `fxtool` when the
-harness that started the bridge shuts down.
+One process runs one fx tool bridge for all its harnesses. On Linux and macOS
+the bridge keeps `fxtool` in the user's cache folder: `$XDG_CACHE_HOME/fx`
+when that is an absolute path, otherwise `~/.cache/fx` or
+`~/Library/Caches/fx`. The folder does not belong to a harness, so a harness
+that shuts down takes `fxtool` from no other.
 
 MCP is intentionally unsupported in this fork of fx. To reach an MCP server or
 any other service, register an application tool that calls it; code mode then

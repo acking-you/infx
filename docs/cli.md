@@ -49,7 +49,7 @@ git diff | infx run - --workspace . --model openai/gpt-5 \
 | `--base-url <URL>` | Responses-compatible provider base URL |
 | `--api-key-env <NAME>` | Read the API key from the named environment variable |
 | `--permission-mode <MODE>` | `ask`, `auto`, or `full-access` (default: the mode saved in the state directory, `auto` until one is saved) |
-| `--env <NAME=VALUE>` | Set a variable for the engine and the commands it starts; repeatable, and a later one of the same name wins. Not for secrets |
+| `--env <NAME=VALUE>` | Set a variable for the engine and the commands it starts; repeatable, and a later one of the same name wins. A name with a provider prefix, such as `FX_` or `OPENAI_`, goes to the engine only. Not for secrets |
 | `--no-native-tools` | Disable built-in tools |
 | `--no-code-mode` | Commands get no `fxtool` to call the agent's tools |
 | `--output <FORMAT>` | `run` only: `text` (the default) or `json` |
@@ -97,6 +97,17 @@ shell are unchanged. The value is split from the name at the first `=`, so it
 may be empty and may hold more `=`. Arguments are visible to other local users
 in the process list, so do not pass secrets this way; `--api-key-env` exists
 to keep the key off the command line.
+
+The commands the agent runs inherit the CLI's environment, `HOME` included,
+without the variables that have a provider prefix (`FX_`, `OPENAI_`, `GROK_`,
+`CODEX_`, `AI_GATEWAY_`, `VERCEL_`, `GEMINI_`, `GOOGLE_`, `XAI_`,
+`OPENROUTER_`); an `--env` variable with such a prefix reaches fx only. The
+key, the base URL, and the state directory never reach a command, and the CLI
+gives commands an empty value for the variable `--api-key-env` names.
+
+`--base-url` takes an `https` URL, or an `http` URL for `localhost`,
+`127.0.0.1`, or `[::1]`. The CLI fails at the start with any other, and the
+message names the rule.
 
 ## Output
 

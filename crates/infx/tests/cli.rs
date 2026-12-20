@@ -170,6 +170,32 @@ async fn full_access_makes_no_reviewer_request() {
     assert!(last.contains("infx-cli-full-access"), "{last}");
 }
 
+/// The key's variable is in the CLI's own environment, which the agent's
+/// commands inherit. The CLI blanks it for them, and `--env` reaches them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_command_gets_env_values_and_not_the_api_key() {
+    let command = "echo \"key=[${INFX_CLI_TEST_KEY-unset}] app=[${INFX_CLI_TEST_APP-unset}]\"";
+    let model = two_messages("exec_command", json!({"cmd":command,"login":false})).await;
+    let workspace = workspace();
+    let args = run(
+        "Print the variables",
+        &model,
+        workspace.path(),
+        &[
+            "--permission-mode",
+            "full-access",
+            "--env",
+            "INFX_CLI_TEST_APP=on",
+        ],
+    );
+    let output = infx(args, "").await;
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    let requests = model.requests.lock().unwrap();
+    let last = requests.last().unwrap().1["input"].to_string();
+    assert!(last.contains("key=[] app=[on]"), "{last}");
+    assert!(!last.contains("fixture-key"), "{last}");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_wrong_command_line_exits_2_and_prints_nothing_on_stdout() {
     for args in [
