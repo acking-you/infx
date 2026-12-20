@@ -6,9 +6,9 @@
 | [Application tools and code mode](tools-and-code-mode.md) | Rust tools inside the agent loop, and `fxtool` in commands |
 | [ACP](acp.md) | Stdio and the loopback listener, its token, shared sessions |
 | [Providers and authentication](providers.md) | Bring your own key, Codex and Grok sign-in |
-| [The `infx` command](cli.md) | `infx run`, `infx acp`, and every option |
+| [The `infx` command](cli.md) | `infx run`, `infx acp`, every option, output formats, exit statuses |
 | [Platforms and native builds](native-builds.md) | Targets, the prebuilt library, source builds |
-| [Upgrading](upgrading.md) | From 0.1 to 0.2, and from Harnel |
+| [Upgrading](upgrading.md) | Changes after 0.2, from 0.1 to 0.2, and from Harnel |
 | [Design](design.md) | Why INFX exists, its architecture, the name |
 | [Development and releases](development.md) | Checks, CI, release preparation |
 | [Logo and artwork](brand.md) | The mark, logos, banner, poster, colors |

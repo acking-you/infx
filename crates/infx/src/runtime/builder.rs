@@ -8,6 +8,7 @@ use crate::{
     Error, Result,
     tool::{ClientHandler, DefaultHandler, Tool, ToolSpec},
 };
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
@@ -19,6 +20,23 @@ use std::{
 };
 use tokio::sync::{Notify, broadcast, watch};
 
+/// How far fx asks before the agent acts. The names on the wire are `ask`,
+/// `auto` and `full-access`. New variants may be added in a minor release.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+#[non_exhaustive]
+pub enum PermissionMode {
+    /// Every action that needs approval is sent to the
+    /// [`ClientHandler`](crate::tool::ClientHandler) as
+    /// `session/request_permission`. The default handler declines it.
+    Ask,
+    /// fx reviews an action itself, with a request to the model, and asks
+    /// the handler only when that review does not settle it. fx's default.
+    Auto,
+    /// Actions run without a review and without a request to the handler.
+    FullAccess,
+}
+
 pub struct Builder {
     workspace: PathBuf,
     state_dir: Option<PathBuf>,
@@ -29,6 +47,7 @@ pub struct Builder {
     instructions: Option<String>,
     native_tools: bool,
     code_mode: Option<bool>,
+    permission_mode: Option<PermissionMode>,
     environment: HashMap<String, String>,
     tools: Vec<Arc<dyn Tool>>,
     handler: Arc<dyn ClientHandler>,
@@ -46,6 +65,7 @@ impl Builder {
             instructions: None,
             native_tools: true,
             code_mode: None,
+            permission_mode: None,
             environment: HashMap::new(),
             tools: Vec::new(),
             handler: Arc::new(DefaultHandler),
@@ -92,6 +112,18 @@ impl Builder {
     /// directory decides, and it is on by default.
     pub fn code_mode(mut self, enabled: bool) -> Self {
         self.code_mode = Some(enabled);
+        self
+    }
+    /// The permission mode every session of this harness starts in, new or
+    /// loaded. Left unset, a session starts in the mode saved in the state
+    /// directory, which is [`PermissionMode::Auto`] until one is saved.
+    ///
+    /// The option is never saved, so it applies only to this harness.
+    /// [`Session::set_mode`](crate::Session::set_mode) still changes one
+    /// session, and that change is saved. With [`PermissionMode::Ask`],
+    /// approvals go to the [`ClientHandler`], whose default declines them.
+    pub fn permission_mode(mut self, mode: PermissionMode) -> Self {
+        self.permission_mode = Some(mode);
         self
     }
     /// Explicit per-instance environment override. Never changes the host environment.
@@ -157,6 +189,8 @@ impl Builder {
             "home": home, "workspace_root": workspace, "model": self.model,
             "provider": self.provider, "api_key": self.api_key, "responses_base_url": self.base_url,
             "instructions": self.instructions, "native_tools": self.native_tools, "tools": specs,
+            // Null starts sessions in the state directory's saved mode.
+            "permission": self.permission_mode,
             "environment": self.environment.iter().map(|(key,value)| json!({"key":key,"value":value})).collect::<Vec<_>>()
         });
         // Sent only when set: a native library without code mode rejects the key.
@@ -237,5 +271,30 @@ impl Harness {
         initialized["_meta"]["infx"] = json!({"nativeRevision":infx_sys::revision(),"sharedRuntime":true,"listener":"loopback-tcp"});
         *self.0.initialized.lock().unwrap() = initialized;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The `permission` key of the configuration `builder` gives fx.
+    fn permission(builder: Builder) -> Value {
+        let root = Path::new("/");
+        let config = builder.native_config(root, root, &[]).unwrap();
+        serde_json::from_slice::<Value>(&config).unwrap()["permission"].clone()
+    }
+
+    #[test]
+    fn the_configuration_carries_the_permission_mode() {
+        for (mode, name) in [
+            (PermissionMode::FullAccess, "full-access"),
+            (PermissionMode::Ask, "ask"),
+            (PermissionMode::Auto, "auto"),
+        ] {
+            assert_eq!(permission(Builder::new("/").permission_mode(mode)), name);
+        }
+        // Null leaves the choice to the mode saved in the state directory.
+        assert!(permission(Builder::new("/")).is_null());
     }
 }

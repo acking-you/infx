@@ -65,6 +65,22 @@ manual callback code when `acceptsManualCode` is true. This is separate from
 entering a device code on the provider website. The application controls
 browser opening and display; the library never takes over its UI.
 
+## Subscriptions from the CLI
+
+After a sign-in saved in a state directory, `infx run` and `infx acp` use the
+subscription with `--provider codex` or `--provider grok` and the same
+`--state-dir`. `--model` is optional there: without it the CLI starts the
+engine on the default provider and then switches, as `switch_provider` does.
+fx then picks a model from the provider's model list, the one saved for that
+provider in the state directory if there is one. That switch needs the saved
+sign-in and the provider's model list, so the CLI fails at the start without
+them.
+
+Through the SDK, select a subscription the same way: build the harness, then
+call `switch_provider`. A builder given `Provider::Codex` or `Provider::Grok`
+starts only with a model, from `Builder::model` or saved for that provider in
+the state directory.
+
 ## Other controls
 
 Other controls include `cancel_login`, `submit_login_code`, `provider_status`,

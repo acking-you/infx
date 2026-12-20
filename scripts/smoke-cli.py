@@ -10,9 +10,70 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 binary = str(pathlib.Path(sys.argv[1]).resolve())
+
+
+# How long the CLI gives each wait after a stop (`STOP_GRACE`), in seconds.
+STOP_GRACE = 10
+NOTE = "smoke-note.txt"
+TWO_MESSAGES = "Reading the note.\n\nThe note says SMOKE_NOTE_OK."
+# A place in a reply where the model holds its stream until teardown.
+HOLD = object()
+
+
+def completed():
+    return {"type": "response.completed", "response": {"status": "completed",
+            "usage": {"input_tokens": 3, "output_tokens": 2}}}
+
+
+def text_event(text):
+    return {"type": "response.output_text.delta", "item_id": "answer", "output_index": 0,
+            "content_index": 0, "delta": text}
+
+
+def tool_events(name, arguments, index=0):
+    return [
+        {"type": "response.output_item.added", "output_index": index,
+         "item": {"type": "function_call", "id": "tool_1", "call_id": "call_1", "name": name}},
+        {"type": "response.function_call_arguments.done", "item_id": "tool_1", "call_id": "call_1",
+         "output_index": index, "arguments": json.dumps(arguments)},
+    ]
+
+
+class Fixture(ThreadingHTTPServer):
+    """A Responses model that picks its reply by a marker in the prompt."""
+    daemon_threads = True
+
+    def __init__(self):
+        super().__init__(("127.0.0.1", 0), Model)
+        self.errors = []
+        self.requests = []
+        self.started = threading.Event()
+        self.release = threading.Event()
+
+    def reply(self, body):
+        self.requests.append(body)
+        conversation = json.dumps(body["input"])
+        # fx may review a tool call with a model request of its own.
+        if "permission_decision" in json.dumps(body.get("tools", [])):
+            return tool_events("permission_decision", {"risk": "low", "decision": "clear",
+                               "rationale": "explicit smoke request"}) + [completed()]
+        if "SMOKE_TWO_MESSAGES" in conversation:
+            outputs = [item for item in body["input"] if item.get("type") == "function_call_output"]
+            if not outputs:
+                assert any(tool.get("name") == "read_file" for tool in body["tools"]), body["tools"]
+                return ([text_event("Reading the note.")]
+                        + tool_events("read_file", {"path": NOTE}, index=1) + [completed()])
+            assert "SMOKE_NOTE_OK" in json.dumps(outputs[-1]), outputs[-1]
+            return [text_event("The note says SMOKE_NOTE_OK."), completed()]
+        if "SMOKE_SLOW" in conversation:
+            return [text_event("Started"), HOLD, completed()]
+        if "SMOKE_PIPED" in conversation:
+            return [text_event("PIPED_OK"), completed()]
+        return [text_event("CLI_SMOKE_OK"), completed()]
 
 
 class Model(BaseHTTPRequestHandler):
@@ -20,19 +81,146 @@ class Model(BaseHTTPRequestHandler):
         pass
 
     def do_POST(self):
-        self.rfile.read(int(self.headers["Content-Length"]))
-        events = [
-            {"type": "response.output_text.delta", "item_id": "answer", "output_index": 0,
-             "content_index": 0, "delta": "CLI_SMOKE_OK"},
-            {"type": "response.completed", "response": {"status": "completed",
-             "usage": {"input_tokens": 3, "output_tokens": 2}}},
-        ]
-        body = ("".join(f"data: {json.dumps(event)}\n\n" for event in events) + "data: [DONE]\n\n").encode()
-        self.send_response(200)
-        self.send_header("Content-Type", "text/event-stream")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
+        try:
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            events = self.server.reply(body)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            for event in events:
+                if event is HOLD:
+                    self.server.started.set()
+                    self.server.release.wait(120)
+                    continue
+                self.wfile.write(f"data: {json.dumps(event)}\n\n".encode())
+                self.wfile.flush()
+            self.wfile.write(b"data: [DONE]\n\n")
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            pass  # A cancelled turn closes its stream.
+        except Exception as error:
+            self.server.errors.append(repr(error))
+            self.close_connection = True
+
+
+def run_arguments(server, root, prompt, *options):
+    return [binary, "run", prompt, "--workspace", root, "--model", "openai/gpt-5",
+            "--base-url", f"http://127.0.0.1:{server.server_port}/v1",
+            "--api-key-env", "INFX_SMOKE_KEY", *options]
+
+
+def run_environment():
+    return {**os.environ, "INFX_SMOKE_KEY": "synthetic-fixture-key"}
+
+
+def run_cli(server, root, prompt, *options, piped=None, timeout=30):
+    return subprocess.run(run_arguments(server, root, prompt, *options), env=run_environment(),
+                          text=True, capture_output=True, timeout=timeout, input=piped,
+                          stdin=None if piped is not None else subprocess.DEVNULL)
+
+
+def json_lines(stdout):
+    """Every line of `--output json`, which ends with exactly one closing line."""
+    lines = [json.loads(line) for line in stdout.splitlines()]
+    assert lines, "no JSON output"
+    assert all(line["type"] in ("event", "lagged") for line in lines[:-1]), stdout
+    assert lines[-1]["type"] in ("result", "error"), lines[-1]
+    return lines
+
+
+def run_smoke(server, root):
+    """`infx run`: messages kept apart, JSON output, the piped prompt, exit statuses."""
+    pathlib.Path(root, NOTE).write_text("SMOKE_NOTE_OK\n")
+    result = run_cli(server, root, "SMOKE_TWO_MESSAGES: read the note")
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == TWO_MESSAGES + "\n", result.stdout
+    assert not result.stderr, result.stderr
+
+    result = run_cli(server, root, "SMOKE_TWO_MESSAGES: read the note", "--output", "json")
+    assert result.returncode == 0, result.stderr
+    assert not result.stderr, result.stderr
+    closing = json_lines(result.stdout)[-1]
+    assert closing["type"] == "result" and closing["text"] == TWO_MESSAGES, closing
+    assert closing["turn"]["stopReason"] == "end_turn" and closing["missedEvents"] == 0, closing
+
+    result = subprocess.run([binary, "run"], text=True, capture_output=True, timeout=30,
+                            stdin=subprocess.DEVNULL)
+    assert result.returncode == 2, (result.returncode, result.stderr)
+    assert not result.stdout and result.stderr.startswith("infx: "), (result.stdout, result.stderr)
+
+    result = run_cli(server, root, "-", "--no-native-tools", piped="\nSMOKE_PIPED prompt\n")
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "PIPED_OK\n", result.stdout
+    assert "SMOKE_PIPED prompt" in json.dumps(server.requests[-1]["input"]), server.requests[-1]
+
+    timeout_smoke(server, root)
+    interrupt_smoke(server, root)
+
+
+def timeout_smoke(server, root):
+    """`--timeout` cancels a turn whose model holds its stream, and bounds the run."""
+    limit = 3
+    started = time.monotonic()
+    result = run_cli(server, root, "SMOKE_SLOW until the timeout", "--no-native-tools",
+                     "--output", "json", "--timeout", str(limit),
+                     timeout=limit + 2 * STOP_GRACE + 10)
+    elapsed = time.monotonic() - started
+    assert result.returncode == 124, (result.returncode, result.stdout, result.stderr)
+    assert elapsed <= limit + 2 * STOP_GRACE, f"the timed-out run took {elapsed:.1f} s"
+    assert f"infx: timed out after {limit} s" in result.stderr, result.stderr
+    # A deadline that passes before the prompt is in flight leaves no turn
+    # to answer, and the closing line is the error.
+    closing = json_lines(result.stdout)[-1]
+    assert closing["type"] == "error" or closing["turn"]["stopReason"] == "cancelled", closing
+
+    # A stop before any reply: the prompt never arrives on standard input,
+    # so the engine is not even started.
+    process = subprocess.Popen(
+        run_arguments(server, root, "-", "--output", "json", "--timeout", "1"),
+        env=run_environment(), text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE)
+    try:
+        assert process.wait(timeout=1 + STOP_GRACE) == 124, process.returncode
+        assert json_lines(process.stdout.read()) == [
+            {"type": "error", "message": "timed out after 1 s"}]
+        assert process.stderr.read() == "infx: timed out after 1 s\n"
+    finally:
+        if process.poll() is None:
+            process.kill()
+        process.communicate(timeout=15)
+
+
+def interrupt_smoke(server, root):
+    """A signal cancels the turn; the CLI prints its result and exits 130."""
+    options = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {}
+    server.started.clear()
+    # The timeout only keeps a run that went wrong from waiting forever.
+    process = subprocess.Popen(
+        run_arguments(server, root, "SMOKE_SLOW until the signal", "--no-native-tools",
+                      "--output", "json", "--timeout", "60"),
+        env=run_environment(), text=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE, **options)
+    try:
+        assert server.started.wait(15), "the slow turn did not start"
+        # Signal once the turn's first text is out, so the result has it.
+        seen = ""
+        while "agent_message_chunk" not in seen:
+            line = process.stdout.readline()
+            assert line, f"the run ended before its first text: {seen}"
+            assert json.loads(line)["type"] == "event", line
+            seen += line
+        process.send_signal(signal.CTRL_BREAK_EVENT if os.name == "nt" else signal.SIGINT)
+        stdout, stderr = process.communicate(timeout=2 * STOP_GRACE + 10)
+        assert process.returncode == 130, (process.returncode, stdout, stderr)
+        closing = json_lines(seen + stdout)[-1]
+        assert closing["type"] == "result", closing
+        assert closing["turn"]["stopReason"] == "cancelled", closing
+        assert closing["text"] == "Started", closing
+        assert "infx: interrupted" in stderr, stderr
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.communicate(timeout=15)
 
 
 async def request(write, read, number, method, params):
@@ -271,7 +459,7 @@ async def acp_smoke(root):
 
 
 with tempfile.TemporaryDirectory() as root:
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Model)
+    server = Fixture()
     thread = threading.Thread(target=server.serve_forever)
     thread.start()
     try:
@@ -283,7 +471,11 @@ with tempfile.TemporaryDirectory() as root:
         assert result.returncode == 0, result.stderr
         assert result.stdout.strip() == "CLI_SMOKE_OK", result.stdout
         assert not result.stderr, result.stderr
+        run_smoke(server, root)
+        assert not server.errors, server.errors
     finally:
+        # Let go of the streams the slow turns left held.
+        server.release.set()
         server.shutdown()
         server.server_close()
         thread.join()
@@ -292,5 +484,6 @@ with tempfile.TemporaryDirectory() as root:
     asyncio.run(stdio_eof_smoke(root))
     asyncio.run(busy_refusal_smoke(root))
     asyncio.run(unanswered_smoke())
-print("CLI model turn, stdio/listener shared state, token, bridge, end of input, "
+print("CLI model turn, messages kept apart, JSON output, piped prompt, exit statuses, timeout, "
+      "interrupt, stdio/listener shared state, token, bridge, end of input, "
       "busy refusals, independent detach, and shutdown passed")

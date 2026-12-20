@@ -21,8 +21,18 @@ python3 scripts/smoke-examples.py --examples target/debug/examples
 
 Integration tests use the actual native library and local protocol fixtures.
 They cover model streaming, independent credentials, Rust tools, native shell
-execution, shared ACP/SDK sessions, cancellation, BYOK persistence, and Codex/Grok
-OAuth. The CI matrix runs the released native libraries on Linux and macOS for both
+execution, the permission mode, a turn's messages kept apart in `ask`, shared
+ACP/SDK sessions, cancellation, BYOK persistence, and Codex/Grok OAuth.
+`tests/cli.rs` runs the `infx` binary: text and JSON output, the permission
+mode, a prompt from standard input, and the exit statuses of a wrong command
+line and a failed start; `tests/auth.rs` starts it on a subscription without a
+model. Unit tests cover the decisions that need no engine: the joining of
+message text, the command line, the exit status, and the output lines.
+`scripts/smoke-cli.py` drives the binary as a process against a model that
+holds its stream, for what needs process control: `--timeout`, a signal during
+a turn, and a stop before the prompt arrives.
+
+The CI matrix runs the released native libraries on Linux and macOS for both
 supported architectures, and on Windows x86_64 MSVC, without installing Zig or
 checking out fx. Every runner executes the same SDK integration tests and CLI
 workflow and runnable examples. Separate Linux and Windows jobs verify automatic compiler provisioning

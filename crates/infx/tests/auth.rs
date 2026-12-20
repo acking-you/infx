@@ -1,8 +1,9 @@
 mod support;
 use infx::{Builder, Harness, LoginMethod, Provider, Value, json};
 use std::{
-    io::{BufRead, BufReader},
-    process::{Child, Command, Stdio},
+    io::{BufRead, BufReader, Write},
+    path::Path,
+    process::{Child, Command, Output, Stdio},
     time::Duration,
 };
 use support::acp::Client;
@@ -38,30 +39,29 @@ impl OAuthFixture {
             url: url.trim().into(),
         }
     }
+    /// The variables that point fx's provider endpoints at this fixture.
+    fn environment(&self) -> Vec<(&'static str, String)> {
+        let at = |path: &str| format!("{}{path}", self.url);
+        vec![
+            ("FX_E2E_CHATGPT_ISSUER_URL", at("")),
+            ("FX_E2E_CHATGPT_TOKEN_URL", at("/token")),
+            ("FX_E2E_CHATGPT_REVOKE_URL", at("/revoke")),
+            ("FX_E2E_OPENAI_CODEX_MODELS_URL", at("/codex/models")),
+            ("FX_CODEX_ACCOUNT_BASE_URL", at("")),
+            ("FX_E2E_GROK_ISSUER_URL", at("")),
+            ("FX_E2E_GROK_TOKEN_URL", at("/token")),
+            ("FX_E2E_GROK_USERINFO_URL", at("/userinfo")),
+            ("FX_E2E_GROK_REVOKE_URL", at("/revoke")),
+            ("FX_E2E_XAI_GROK_MODELS_URL", at("/grok/models")),
+            ("FX_E2E_XAI_GROK_MODALITIES_URL", at("/grok/modalities")),
+            ("FX_E2E_XAI_GROK_BILLING_URL", at("/usage")),
+        ]
+    }
     fn builder(&self, workspace: &std::path::Path) -> Builder {
-        Harness::builder(workspace)
-            .native_tools(false)
-            .env("FX_E2E_CHATGPT_ISSUER_URL", &self.url)
-            .env("FX_E2E_CHATGPT_TOKEN_URL", format!("{}/token", self.url))
-            .env("FX_E2E_CHATGPT_REVOKE_URL", format!("{}/revoke", self.url))
-            .env(
-                "FX_E2E_OPENAI_CODEX_MODELS_URL",
-                format!("{}/codex/models", self.url),
-            )
-            .env("FX_CODEX_ACCOUNT_BASE_URL", &self.url)
-            .env("FX_E2E_GROK_ISSUER_URL", &self.url)
-            .env("FX_E2E_GROK_TOKEN_URL", format!("{}/token", self.url))
-            .env("FX_E2E_GROK_USERINFO_URL", format!("{}/userinfo", self.url))
-            .env("FX_E2E_GROK_REVOKE_URL", format!("{}/revoke", self.url))
-            .env(
-                "FX_E2E_XAI_GROK_MODELS_URL",
-                format!("{}/grok/models", self.url),
-            )
-            .env(
-                "FX_E2E_XAI_GROK_MODALITIES_URL",
-                format!("{}/grok/modalities", self.url),
-            )
-            .env("FX_E2E_XAI_GROK_BILLING_URL", format!("{}/usage", self.url))
+        let builder = Harness::builder(workspace).native_tools(false);
+        self.environment()
+            .into_iter()
+            .fold(builder, |builder, (name, value)| builder.env(name, value))
     }
     async fn complete(&self, url: &str) {
         assert!(url.starts_with(&self.url));
@@ -370,4 +370,103 @@ async fn byok_configuration_logout_and_saved_session_removal() {
     );
     assert!(!harness.state_dir().join(".fx/gateway-auth.json").exists());
     harness.shutdown().await.unwrap();
+}
+
+/// Runs `infx acp --provider grok`, with no model, against the fixture and
+/// asks it for the provider's status. The CLI ends with its input.
+async fn grok_status_from_the_cli(
+    fixture: &OAuthFixture,
+    workspace: &Path,
+    state: &Path,
+) -> Output {
+    let mut args = vec!["acp".to_owned(), "--provider".into(), "grok".into()];
+    args.extend(["--no-native-tools".into(), "--workspace".into()]);
+    args.extend([workspace.to_str().unwrap().into(), "--state-dir".into()]);
+    args.push(state.to_str().unwrap().into());
+    for (name, value) in fixture.environment() {
+        args.extend(["--env".into(), format!("{name}={value}")]);
+    }
+    let requests = [
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}),
+        json!({"jsonrpc":"2.0","id":2,"method":"fx/provider/status","params":{}}),
+    ];
+    let input: String = requests
+        .iter()
+        .map(|request| format!("{request}\n"))
+        .collect();
+    tokio::task::spawn_blocking(move || {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_infx"))
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(input.as_bytes()).unwrap();
+        drop(stdin);
+        child.wait_with_output().unwrap()
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_cli_starts_a_subscription_provider_without_a_model() {
+    // Fixture provisioning is separate from the bounded native workflow.
+    let fixture = OAuthFixture::start();
+    tokio::time::timeout(Duration::from_secs(60), async {
+        let workspace = tempfile::tempdir().unwrap();
+        let state = tempfile::tempdir().unwrap();
+        // Without a sign-in the CLI says what the provider needs.
+        let refused = grok_status_from_the_cli(&fixture, workspace.path(), state.path()).await;
+        let stderr = String::from_utf8(refused.stderr).unwrap();
+        assert_eq!(refused.status.code(), Some(1), "{stderr}");
+        assert!(refused.stdout.is_empty());
+        assert!(
+            stderr.contains("--provider grok without --model needs a saved sign-in in --state-dir"),
+            "{stderr}"
+        );
+        // Sign in through the SDK; the state directory keeps the sign-in.
+        let harness = fixture
+            .builder(workspace.path())
+            .state_dir(state.path())
+            .build()
+            .await
+            .unwrap();
+        let started = harness
+            .login_with_method(Provider::Grok, LoginMethod::Browser)
+            .await
+            .unwrap();
+        fixture
+            .complete(started["authorizationUrl"].as_str().unwrap())
+            .await;
+        loop {
+            let status = harness.login_status().await.unwrap();
+            assert_ne!(status["state"], "failed", "{status}");
+            if status["state"] == "succeeded" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        harness.shutdown().await.unwrap();
+        let output = grok_status_from_the_cli(&fixture, workspace.path(), state.path()).await;
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(output.status.code(), Some(0), "{stderr}");
+        assert_eq!(stderr, "");
+        let status = String::from_utf8(output.stdout)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .find(|reply| reply["id"] == 2)
+            .expect("no reply to fx/provider/status");
+        let status = &status["result"];
+        assert_eq!(status["provider"], "grok", "{status}");
+        assert_eq!(status["authenticated"], true, "{status}");
+        assert_eq!(status["accountId"], "infx-test-account", "{status}");
+        // The subscription's own default model, as none was given.
+        assert_eq!(status["model"], "grok-4.20", "{status}");
+    })
+    .await
+    .expect("the CLI start on a subscription timed out");
 }

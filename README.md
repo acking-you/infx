@@ -71,7 +71,8 @@ async fn main() -> Result<()> {
 Omit `state_dir` for a temporary profile; a persistent one keeps credentials
 and saved sessions under `<state_dir>/.fx/`. INFX does not change the
 application's environment or working directory. For streaming, subscribe to
-events before calling `session.prompt(...)`. The [Rust SDK guide](https://github.com/acking-you/infx/blob/main/docs/sdk.md)
+events before calling `session.prompt(...)` and join the text with
+`MessageText`. The [Rust SDK guide](https://github.com/acking-you/infx/blob/main/docs/sdk.md)
 covers sessions, events, and limits.
 
 ## Try it from a terminal
@@ -94,11 +95,25 @@ Completions is not sufficient. See [the `infx` command](https://github.com/ackin
 option, and [providers](https://github.com/acking-you/infx/blob/main/docs/providers.md) for signing in to Codex or Grok,
 which the CLI can then use with `--provider` and the same `--state-dir`.
 
+In a script, read the prompt from standard input, bound the run, and take the
+result as JSON Lines. The exit status tells a normal end (0) from a failure
+(1), a token or request limit (3), a timeout (124), and a signal (130):
+
+```sh
+git diff | infx run - --output json --timeout 300 \
+  --workspace . --model openai/gpt-5 \
+  --base-url https://your-provider.example/v1 --api-key-env MY_MODEL_KEY \
+  | jq -r 'select(.type == "result") | .text'
+```
+
 ## Tools, in the loop and in bash
 
 Register a Rust tool with `.tool(...)` on the builder. It runs inside the native
 agent turn under fx's admission policy. Mutable tools default to requiring approval,
 which your `ClientHandler` decides; the default handler declines.
+`.permission_mode(...)` on the builder, or `infx --permission-mode`, selects
+how far fx asks: `Ask` sends every approval to the handler, `Auto` (fx's
+default) reviews actions itself, and `FullAccess` runs them unchecked.
 
 Code mode is on by default: every command the agent runs finds `fxtool` on its
 `PATH`, so it can call the agent's tools from bash and keep a large result out
@@ -147,12 +162,13 @@ and how replies and events are routed.
 ## Runnable examples
 
 The [examples guide](https://github.com/acking-you/infx/blob/main/crates/infx/examples/README.md) includes setup, expected
-behavior, lifecycle details, and PowerShell instructions for seven applications:
+behavior, lifecycle details, and PowerShell instructions for eight applications:
 
 | Application | Demonstrates |
 | --- | --- |
 | [Basic embedding](https://github.com/acking-you/infx/blob/main/crates/infx/examples/embed.rs) | Collect an answer with a small SDK integration |
-| [Streaming](https://github.com/acking-you/infx/blob/main/crates/infx/examples/stream.rs) | Incremental text, final event draining, Ctrl-C cancellation |
+| [Streaming](https://github.com/acking-you/infx/blob/main/crates/infx/examples/stream.rs) | Incremental text joined with `MessageText`, final event draining, Ctrl-C cancellation |
+| [Chat loop](https://github.com/acking-you/infx/blob/main/crates/infx/examples/chat.rs) | Turn-by-turn agent with built-in tools, terminal approvals, and per-turn cancellation |
 | [Custom Rust tool](https://github.com/acking-you/infx/blob/main/crates/infx/examples/custom_tool.rs) | Validated application inventory lookup inside the native loop |
 | [Saved sessions](https://github.com/acking-you/infx/blob/main/crates/infx/examples/sessions.rs) | Resume a conversation in another process |
 | [Provider control](https://github.com/acking-you/infx/blob/main/crates/infx/examples/provider.rs) | Persist BYOK configuration and share it between SDK handles |

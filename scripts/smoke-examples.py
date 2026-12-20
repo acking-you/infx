@@ -184,6 +184,20 @@ async def acp_interrupt_with_open_input(binary, root, environment):
             await process.wait()
 
 
+def chat(binary, root, environment, server):
+    # Two turns in one process: the second request carries the first turn.
+    sent = len(server.requests)
+    result = subprocess.run([str(binary)], cwd=root, env=environment, text=True, capture_output=True,
+                            timeout=45, input="First question\n/mode\nSecond question\n/quit\nnever sent\n")
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert result.stdout.split() == ["EXAMPLE_SMOKE_OK"] * 2, result.stdout
+    assert "mode: ask (available: auto, ask, full-access)" in result.stderr, result.stderr
+    turns = [json.dumps(body["input"]) for body in server.requests[sent:]]
+    assert len(turns) == 2 and "Second question" not in turns[0], turns
+    assert "First question" in turns[1] and "Second question" in turns[1], turns
+    assert "never sent" not in turns[1], turns
+
+
 def examples(directory, root, environment, server):
     suffix = ".exe" if os.name == "nt" else ""
     binary = lambda name: directory / (name + suffix)
@@ -192,6 +206,7 @@ def examples(directory, root, environment, server):
         assert result.stdout.strip() == "EXAMPLE_SMOKE_OK", result.stdout
         if name == "provider":
             assert 'Active provider: "gateway"' in result.stderr, result.stderr
+    chat(binary("chat"), root, environment, server)
     first = run(binary("sessions"), [], root, environment)
     session = next(line.removeprefix("Session: ") for line in first.stderr.splitlines() if line.startswith("Session: "))
     server.mode = "resume"
@@ -217,7 +232,7 @@ def examples(directory, root, environment, server):
             print("Stream cancellation diagnostics:", stdout, stderr, flush=True)
     asyncio.run(acp(binary("acp"), root, environment))
     asyncio.run(acp_interrupt_with_open_input(binary("acp"), root, environment))
-    print("Examples passed: answer, streaming, cancellation, Rust tool, provider, saved-session resume, shared SDK/ACP.")
+    print("Examples passed: answer, streaming, cancellation, chat turns, Rust tool, provider, saved-session resume, shared SDK/ACP.")
 
 
 def notebook(binary, root, environment, server):

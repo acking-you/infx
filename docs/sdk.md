@@ -42,10 +42,48 @@ native cleanup.
 
 ## Answers and streaming
 
-`ask` collects up to 8 MiB of assistant text. For streaming, subscribe before
-calling `session.prompt(...)` and consume `Events::recv()` concurrently. Events
-include text, reasoning, tool progress, permission-related updates, and session
-lifecycle notifications. See the [streaming example](../crates/infx/examples/stream.rs).
+`ask` collects up to 8 MiB of assistant text: the text of the turn's agent
+messages, with one blank line between two messages. A turn that calls a tool
+usually has two, the text before the call and the text after it.
+
+For streaming, subscribe before calling `session.prompt(...)` and consume
+`Events::recv()` concurrently. Events include text, reasoning, tool progress,
+permission-related updates, and session lifecycle notifications. fx sends a
+message's text as `agent_message_chunk` updates and puts no line break between
+two messages, so printing the chunks as they come glues the messages together.
+Give every event to a `MessageText` instead and print what `push` returns; it
+adds the blank line `ask` adds. Use a new `MessageText` for each turn.
+
+```rust,no_run
+use infx::{Events, MessageText, Result, Session};
+
+async fn stream(session: &Session, mut events: Events) -> Result<()> {
+    let mut text = MessageText::new(session.id());
+    let turn = session.prompt("Explain this workspace");
+    tokio::pin!(turn);
+    loop {
+        tokio::select! {
+            result = &mut turn => {
+                result?;
+                // A ready reply can race with text that is still queued.
+                while let Some(event) = events.try_recv()? {
+                    if let Some(part) = text.push(&event) {
+                        print!("{part}");
+                    }
+                }
+                return Ok(());
+            }
+            event = events.recv() => {
+                if let Some(part) = text.push(&event?) {
+                    print!("{part}");
+                }
+            }
+        }
+    }
+}
+```
+
+See the [streaming example](../crates/infx/examples/stream.rs).
 
 ## One session per harness
 
@@ -66,6 +104,7 @@ resumes a conversation in another process.
 | Turn observation, steering, cancellation | `Session::status/steer/cancel` |
 | Compaction | `Session::compact` |
 | Model, reasoning effort, mode and session options | `Session::set_option/set_mode` |
+| Permission mode | `Builder::permission_mode` sets the mode every session of the harness starts in, and is not saved. `Session::set_mode` changes one session, and that mode is saved in the state directory |
 | Provider, BYOK, OAuth, usage | [Provider methods](providers.md) |
 | Tool projection | `bash_first`, `code_mode`, `Builder::native_tools/code_mode/tool` ([tools](tools-and-code-mode.md)) |
 | Unified Exec input, output observation, termination | `Session::write_stdin/kill_process` |
@@ -85,9 +124,11 @@ not supported.
 
 ## Limits and lifecycle
 
-Queues and frames are bounded. A slow event consumer receives `Error::Lagged`;
-an ACP attachment that falls behind disconnects. Control calls time out after
-60 seconds, host callbacks after five minutes. Dropping a prompt future cancels
-its turn; other submitted controls may already have committed. Explicit
-`shutdown` cancels work and waits for native cleanup. Final handle destruction
-joins native workers before freeing state.
+Queues and frames are bounded. A slow event consumer receives `Error::Lagged`
+with the number of events it missed, and can go on receiving: the events are
+lost, not the turn. `ask` returns that error instead, since its text would be
+incomplete. An ACP attachment that falls behind disconnects. Control calls
+time out after 60 seconds, host callbacks after five minutes. Dropping a
+prompt future cancels its turn; other submitted controls may already have
+committed. Explicit `shutdown` cancels work and waits for native cleanup.
+Final handle destruction joins native workers before freeing state.

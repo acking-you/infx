@@ -41,6 +41,15 @@ requiring approval; the default SDK handler declines unresolved permission
 requests. Configure `ClientHandler` to integrate application approvals. Use
 `.native_tools(false)` to expose only application tools.
 
+The permission mode decides how far fx asks. `.permission_mode(...)` on the
+builder, or `infx --permission-mode`, sets the mode every session of the
+harness starts in: `PermissionMode::Ask` sends every approval to the
+`ClientHandler`, `PermissionMode::Auto` (fx's default) reviews an action with
+a model request of its own, and `PermissionMode::FullAccess` runs every action
+without a review and without asking. The builder option is never saved; left
+unset, sessions start in the mode saved in the state directory.
+`Session::set_mode` changes one session, and that mode is saved.
+
 Tools must validate their own arguments. A JSON schema describes model input
 but does not replace application validation. Cancelling a turn drops outstanding
 host futures. Host callbacks must not detach untracked work or block the Tokio

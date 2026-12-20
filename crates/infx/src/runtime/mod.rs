@@ -5,7 +5,7 @@
 mod builder;
 mod transport;
 
-pub use builder::Builder;
+pub use builder::{Builder, PermissionMode};
 use transport::{queue, send};
 
 use crate::{
