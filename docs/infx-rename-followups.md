@@ -14,9 +14,10 @@
 - The README and notebook guide explain how to keep using an existing
   `.harnel-state` profile with `INFX_STATE_DIR`.
 
-The published 0.2.0 crates contain fx v0.0.23 (revision `d68b2b61`), which the
-repository's release lock and submodule pin; see **INFX 0.2.0** below. The
-0.1.0 crates still contain fx v0.0.10.
+The published 0.3.0 crates contain fx v0.0.24 (revision `ef62dd98`), which the
+repository's release lock and submodule pin; see **INFX 0.3.0** below. The
+0.2.0 crates contain fx v0.0.23 (revision `d68b2b61`), and the 0.1.0 crates
+fx v0.0.10.
 
 ## Publication
 
@@ -73,6 +74,14 @@ Use the official toolchain's Cargo for these commands and for publication.
 `verify-packages.py` passes `--target-dir`, and a Cargo that ignores it and
 always builds in `./target`, as the huacnlee/cargo fork does, leaves the
 packages where the script does not look.
+
+Run them from a checkout that no other checkout of this repository contains.
+In a worktree below the main checkout, Cargo takes the outer `Cargo.toml` for
+the workspace of the platform crates, which this workspace excludes, and
+`cargo package` fails with "current package believes it's in a workspace when
+it's not". A detached worktree of the release revision elsewhere works, with
+the generated `crates/infx-sys/native` bundle copied in and
+`prepare-native.py --all` run there.
 
 ### 2. Publish in dependency order
 
@@ -185,3 +194,38 @@ Verification and publication ran with the official Rust 1.100.0 toolchain.
 The notebook depends on `infx = "0.2.0"` and now builds from crates.io. The
 GitHub release is
 [INFX 0.2.0](https://github.com/acking-you/infx/releases/tag/v0.2.0).
+
+## INFX 0.3.0
+
+The seven `infx` 0.3.0 crates were published to crates.io on December 21, 2026
+(UTC), with maintainer authorization, from revision `6263ef6`, which the
+`v0.3.0` tag names. They link fx v0.0.24 (revision `ef62dd98`), and source
+builds use Zig 0.17.1.
+
+The release makes `infx run` usable from a script (#19) and moves to an fx
+that keeps a harness's credentials and state directory from the commands the
+agent runs, gives commands no input, keeps both ends of a long command result,
+never starts the host program a second time, and names the application's
+tools in code mode (#20). Several of these change what an application or a
+script observes, hence the minor version; `docs/upgrading.md` lists them under
+"From 0.2 to 0.3".
+
+- fx pull requests acking-you/fx#53 to acking-you/fx#58 passed CI and were
+  fast-forwarded into `byok` with the release commit `ef62dd98`. The fx
+  Release workflow ran the whole CI again, built the five libfx archives, and
+  tagged `v0.0.24` (run 50766603588) before the parent's lock moved. The
+  archive checksums in the release lock match the `.sha256` files of that
+  release.
+- Parent CI passed on all five targets for `6263ef6`, in prebuilt, source, and
+  packaged-consumer jobs (run 50776005866), and before the merge for the pull
+  request's head, which has the same tree (run 50773494289).
+- `verify-packages.py --source-build` passed on that tree before publication,
+  from a detached worktree outside the main checkout.
+- After publication, `verify-registry.py` passed on aarch64 macOS, and
+  **Published crate verification** passed on all five targets (run
+  50778453050).
+
+Verification and publication ran with the official Rust 1.100.1 toolchain.
+The notebook depends on `infx = "0.3.0"` and builds from crates.io. The GitHub
+release is
+[INFX 0.3.0](https://github.com/acking-you/infx/releases/tag/v0.3.0).
