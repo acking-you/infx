@@ -78,6 +78,12 @@ through fx's `exec_command`.
 - **Review.** In the `auto` permission mode, fx's safety review checks each
   command before it runs, which is one more model request for each command.
   `full-access` runs commands without it.
+- **Review model.** With the `gateway` provider the review uses the session's
+  model unless `FX_REVIEW_MODEL` names another model of the same endpoint,
+  such as a faster one: `Builder::env("FX_REVIEW_MODEL", "...")`, or
+  `--env FX_REVIEW_MODEL=...` for the CLI. If the endpoint refuses that model,
+  the session's model does not stand in: the command runs only if an approval
+  allows it, which the default `ClientHandler` and `infx run` decline.
 
 fx never starts the application's own program a second time to run a command.
 
