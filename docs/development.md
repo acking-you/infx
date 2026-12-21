@@ -27,7 +27,10 @@ ACP/SDK sessions, cancellation, BYOK persistence, and Codex/Grok OAuth.
 home and no credentials, no input, the exit status and both ends of a long
 output, and a bounded stream of output updates. `tests/code_mode.rs` covers
 `fxtool` and the hints that point a model to it, and `tests/native.rs` the
-refusal of a base URL fx will not use. `tests/host_process.rs` is its own
+refusal of a base URL fx will not use. `tests/retry_budget.rs` runs turns
+against a gateway that answers HTTP 503, fails inside the stream, or refuses
+connections, and checks where `Builder::retry_budget` ends them.
+`tests/host_process.rs` is its own
 host program (`harness = false`) and checks that the engine never starts it a
 second time.
 `tests/cli.rs` runs the `infx` binary: text and JSON output, the permission

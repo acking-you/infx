@@ -17,6 +17,7 @@ use std::{
         Arc, Mutex, Weak,
         atomic::{AtomicU64, AtomicUsize},
     },
+    time::Duration,
 };
 use tokio::sync::{Notify, broadcast, watch};
 
@@ -48,6 +49,7 @@ pub struct Builder {
     native_tools: bool,
     code_mode: Option<bool>,
     permission_mode: Option<PermissionMode>,
+    retry_budget: Option<Duration>,
     environment: HashMap<String, String>,
     tools: Vec<Arc<dyn Tool>>,
     handler: Arc<dyn ClientHandler>,
@@ -66,6 +68,7 @@ impl Builder {
             native_tools: true,
             code_mode: None,
             permission_mode: None,
+            retry_budget: None,
             environment: HashMap::new(),
             tools: Vec::new(),
             handler: Arc::new(DefaultHandler),
@@ -128,6 +131,21 @@ impl Builder {
     /// approvals go to the [`ClientHandler`], whose default declines them.
     pub fn permission_mode(mut self, mode: PermissionMode) -> Self {
         self.permission_mode = Some(mode);
+        self
+    }
+    /// How long fx may go on resending a model request after a failure that
+    /// is not the request's fault: no connection, a connection or stream
+    /// that breaks, a rate limit (HTTP 429 that names no spent quota), or an
+    /// HTTP 5xx other than 501 and 505. It counts from the request's first
+    /// such failure, for every request of a turn and of its subagents, and
+    /// fx starts no resend after it; the request then ends on its error.
+    /// Failures that resending cannot fix end the turn at once either way.
+    ///
+    /// Left unset, the budget is five minutes. [`Duration::ZERO`] resends
+    /// nothing. fx counts whole milliseconds, and [`Builder::build`] fails
+    /// for a budget longer than a day.
+    pub fn retry_budget(mut self, budget: Duration) -> Self {
+        self.retry_budget = Some(budget);
         self
     }
     /// Sets a variable for this harness. Never changes the host environment.
@@ -206,6 +224,12 @@ impl Builder {
         // Sent only when set: a native library without code mode rejects the key.
         if let Some(enabled) = self.code_mode {
             config["code_mode"] = json!(enabled);
+        }
+        // Sent only when set, as code mode is. fx refuses a budget over a day,
+        // which a saturated one always is.
+        if let Some(budget) = self.retry_budget {
+            config["retry_budget_ms"] =
+                json!(u64::try_from(budget.as_millis()).unwrap_or(u64::MAX));
         }
         Ok(serde_json::to_vec(&config)?)
     }

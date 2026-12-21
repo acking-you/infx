@@ -31,7 +31,7 @@ puts it.
 - **Prebuilt targets.** Linux GNU and macOS on x86_64/aarch64, and Windows
   x86_64 MSVC.
 
-INFX 0.3.0 links fx v0.0.24. The API is early and may change in future 0.x
+INFX 0.3.1 links fx v0.0.25. The API is early and may change in future 0.x
 releases.
 
 ## Quick start
@@ -40,7 +40,7 @@ Add the crate to your application. No repository preparation or Zig installation
 
 ```toml
 [dependencies]
-infx = "0.3.0"
+infx = "0.3.1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
@@ -176,7 +176,7 @@ behavior, lifecycle details, and PowerShell instructions for eight applications:
 | [ACP service](https://github.com/acking-you/infx/blob/main/crates/infx/examples/acp.rs) | SDK-owned session shared over stdio and a listener |
 
 For a complete application, try [INFX Notebook](https://github.com/acking-you/infx/blob/main/examples/notebook/README.md). It
-resolves `infx = "0.3.0"` from crates.io, with no path dependency, reads real
+resolves `infx = "0.3.1"` from crates.io, with no path dependency, reads real
 Markdown notes through a Rust tool, streams cited answers, and restores
 conversations after a process restart.
 
@@ -199,7 +199,7 @@ changes from 0.1 to 0.2, and the rename from Harnel.
 ## Platforms
 
 Default builds need Rust 1.85 or newer and the platform linker. Cargo selects a
-precompiled fx v0.0.24 library for the target, checks its checksum and ABI, and
+precompiled fx v0.0.25 library for the target, checks its checksum and ABI, and
 links it statically; no Zig compiler, fx executable, or build-time download is
 involved.
 

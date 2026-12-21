@@ -11,14 +11,27 @@ use tokio::{
     task::JoinHandle,
 };
 
+/// What the scripted model answers a request with.
+pub enum Reply {
+    /// HTTP 200 with these Responses events as a stream.
+    Events(Vec<Value>),
+    /// This HTTP status with an error body, as a gateway sends one.
+    Status(u16),
+}
+impl From<Vec<Value>> for Reply {
+    fn from(events: Vec<Value>) -> Self {
+        Self::Events(events)
+    }
+}
+
 pub struct Model {
     pub url: String,
     pub requests: Arc<Mutex<Vec<(String, Value)>>>,
     task: JoinHandle<()>,
 }
 impl Model {
-    pub async fn start(
-        reply: impl Fn(usize, &Value) -> Vec<Value> + Send + Sync + 'static,
+    pub async fn start<R: Into<Reply>>(
+        reply: impl Fn(usize, &Value) -> R + Send + Sync + 'static,
     ) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/v1", listener.local_addr().unwrap());
@@ -53,15 +66,18 @@ impl Model {
                                 if n == 0 { return; }
                                 bytes.extend_from_slice(&buffer[..n]);
                             }
-                            let (kind, body) = if headers.starts_with("GET ") {
-                                ("application/json", json!({"data":[{"id":"gpt-5","object":"model","owned_by":"openai"}]}).to_string())
+                            let (status, kind, body) = if headers.starts_with("GET ") {
+                                (200, "application/json", json!({"data":[{"id":"gpt-5","object":"model","owned_by":"openai"}]}).to_string())
                             } else {
                                 let body: Value = serde_json::from_slice(&bytes[header_end..header_end+length]).unwrap();
-                                let events = reply(count.fetch_add(1, Ordering::SeqCst), &body);
+                                let answer = reply(count.fetch_add(1, Ordering::SeqCst), &body).into();
                                 requests.lock().unwrap().push((headers, body));
-                                ("text/event-stream", events.into_iter().map(|event| format!("data: {event}\n\n")).collect::<String>() + "data: [DONE]\n\n")
+                                match answer {
+                                    Reply::Events(events) => (200, "text/event-stream", events.into_iter().map(|event| format!("data: {event}\n\n")).collect::<String>() + "data: [DONE]\n\n"),
+                                    Reply::Status(status) => (status, "application/json", json!({"error":{"message":"scripted gateway failure","type":"server_error"}}).to_string()),
+                                }
                             };
-                            let response = format!("HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                            let response = format!("HTTP/1.1 {status} Scripted\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
                             let _ = socket.write_all(response.as_bytes()).await;
                         });
                     }
