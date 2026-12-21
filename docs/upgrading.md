@@ -83,6 +83,13 @@ infx = "0.3.0"
   `~/Library/Caches/fx`, or `$XDG_CACHE_HOME/fx`), not in a harness's state
   directory, so a process with several temporary harnesses no longer needs
   `XDG_CACHE_HOME`.
+- A model request that keeps failing for a reason that is not its fault, such
+  as a provider outage, a refused connection, or HTTP 503, now ends its turn
+  within five minutes of its first such failure; earlier releases resent it
+  until the turn was cancelled. An HTTP error then ends the turn with stop
+  reason `refusal` and the error as the agent's text; a connection or stream
+  failure, or a server error inside the stream, makes `prompt` return
+  `Error::Rpc`. See [failing model requests](sdk.md#failing-model-requests).
 
 ### Additions
 
@@ -99,6 +106,9 @@ infx = "0.3.0"
   `Builder::env` does. It is not for secrets.
 - A slow reader of `infx run` no longer ends the run: missed events are
   reported and the turn goes on.
+- **Retry budget.** `Builder::retry_budget(Duration)` sets how long fx resends
+  a failing model request; `Duration::ZERO` resends nothing, and a budget over
+  a day fails at `build`.
 
 ## From 0.1 to 0.2
 

@@ -123,6 +123,7 @@ resumes a conversation in another process.
 | Tool projection | `bash_first`, `code_mode`, `Builder::native_tools/code_mode/tool` ([tools](tools-and-code-mode.md)) |
 | Unified Exec input, output observation, termination | `Session::write_stdin/kill_process` |
 | Native configuration overrides | `Builder::env/instructions` |
+| Resending model requests that fail | `Builder::retry_budget` ([failing requests](#failing-model-requests)) |
 | Remaining native ACP extensions | `Harness::request/notify` |
 
 `request` retains fx's native JSON shape and errors. It does not make an
@@ -146,3 +147,27 @@ time out after 60 seconds, host callbacks after five minutes. Dropping a
 prompt future cancels its turn; other submitted controls may already have
 committed. Explicit `shutdown` cancels work and waits for native cleanup.
 Final handle destruction joins native workers before freeing state.
+
+### Failing model requests
+
+When a model request fails for a reason that is not the request's fault, fx
+waits and sends it again: no connection, a connection or stream that breaks,
+a rate limit (HTTP 429 that names no spent quota), or an HTTP 5xx other than
+501 and 505. It does so for five minutes from the request's first such
+failure, or for the time `Builder::retry_budget` sets, and starts no resend
+after that. The budget holds for every request of a turn and of its
+subagents; a turn makes one request per step. `Duration::ZERO` resends
+nothing, and `build` fails for a budget longer than a day.
+
+When the budget runs out, the turn ends on the error:
+
+- After an HTTP error, `prompt` returns stop reason `refusal`, and the
+  agent's message names the error, such as `HTTP 503: ...`, which is the text
+  `ask` returns.
+- After a connection or stream failure, or a server error the provider
+  reports inside the stream, `prompt` and `ask` return `Error::Rpc`.
+
+Failures that resending cannot fix, such as HTTP 400 or a refused sign-in,
+end the turn at once whatever the budget, and the safety review of a command
+keeps its own bound of two minutes. To bound a whole prompt, drop its future
+or call `Session::cancel` when the application's own time runs out.
