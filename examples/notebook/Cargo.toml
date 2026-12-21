@@ -9,5 +9,5 @@ publish = false
 [workspace]
 
 [dependencies]
-infx = "0.3.0"
+infx = "0.3.1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal"] }

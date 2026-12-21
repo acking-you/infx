@@ -4,6 +4,11 @@
 
 INFX 0.3.1 links fx v0.0.25. Nothing in the Rust API breaks.
 
+```toml
+[dependencies]
+infx = "0.3.1"
+```
+
 ### Behavior changes
 
 - A model request that keeps failing for a reason that is not its fault, such
