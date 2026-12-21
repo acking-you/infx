@@ -248,7 +248,9 @@ async fn build(options: &Options) -> Result<Harness> {
         let key = std::env::var(name).map_err(|_| {
             Error::Invalid(format!("environment variable {name} is unset or not UTF-8"))
         })?;
-        builder = builder.api_key(key);
+        // The variable stays in this process's environment, which the
+        // agent's commands inherit: blank it for them. fx has the key.
+        builder = builder.api_key(key).env(name, "");
     }
     for (name, value) in &options.env {
         builder = builder.env(name, value);

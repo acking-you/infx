@@ -35,6 +35,12 @@ BYOK currently uses the OpenAI Responses protocol. An endpoint that implements
 only Chat Completions is not sufficient. Select a model actually offered by
 your provider.
 
+The base URL must use `https`, or `http` for `localhost`, `127.0.0.1`, or
+`[::1]`, and hold no user name, query, or fragment. `build` and
+`configure_provider` refuse any other URL and say which rule it broke, for
+example `InsecureBaseUrl: base_url uses https, or http only for localhost,
+127.0.0.1, or [::1]`. fx never sends the key to another endpoint instead.
+
 Configured BYOK credentials survive temporary provider switches. A pair saved
 by `configure_provider` also wins over the builder's `api_key` and `base_url`
 on later runs with the same state directory, until `logout(Provider::Gateway)`

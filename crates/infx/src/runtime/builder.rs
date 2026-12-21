@@ -93,6 +93,10 @@ impl Builder {
     }
     /// A Responses-compatible base URL; provider credentials remain instance-local.
     /// Like [`Builder::api_key`], it gives way to a pair saved by `configure_provider`.
+    ///
+    /// It must use `https`, or `http` for `localhost`, `127.0.0.1`, or
+    /// `[::1]`. [`Builder::build`] refuses any other URL with an error that
+    /// names the rule, so the key never goes to another endpoint.
     pub fn base_url(mut self, url: impl Into<String>) -> Self {
         self.base_url = Some(url.into());
         self
@@ -126,7 +130,13 @@ impl Builder {
         self.permission_mode = Some(mode);
         self
     }
-    /// Explicit per-instance environment override. Never changes the host environment.
+    /// Sets a variable for this harness. Never changes the host environment.
+    ///
+    /// fx reads every entry. The commands the agent runs get the host's
+    /// environment and the entries, both without the names that start with a
+    /// provider prefix such as `FX_` or `OPENAI_`. An entry replaces the
+    /// host's value, so an empty value blanks a host variable, such as the
+    /// one the application keeps a key in.
     pub fn env(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
         self.environment.insert(name.into(), value.into());
         self

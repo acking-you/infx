@@ -91,9 +91,14 @@ pub fn text(value: &str) -> Vec<Value> {
     ]
 }
 pub fn tool(name: &str, arguments: Value) -> Vec<Value> {
+    tool_call("call_1", name, arguments)
+}
+/// A reply that calls a tool under `call_id`, for a turn that calls tools in
+/// more than one step.
+pub fn tool_call(call_id: &str, name: &str, arguments: Value) -> Vec<Value> {
     vec![
-        json!({"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"item_1","call_id":"call_1","name":name}}),
-        json!({"type":"response.function_call_arguments.done","item_id":"item_1","call_id":"call_1","output_index":0,"arguments":arguments.to_string()}),
+        json!({"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"item_1","call_id":call_id,"name":name}}),
+        json!({"type":"response.function_call_arguments.done","item_id":"item_1","call_id":call_id,"output_index":0,"arguments":arguments.to_string()}),
         completed(),
     ]
 }
@@ -106,4 +111,53 @@ pub fn text_then_tool(text: &str, name: &str, arguments: Value) -> Vec<Value> {
         json!({"type":"response.function_call_arguments.done","item_id":"item_1","call_id":"call_1","output_index":1,"arguments":arguments.to_string()}),
         completed(),
     ]
+}
+
+/// The outputs of the tool calls in a model request, oldest first, each as
+/// its JSON text.
+pub fn tool_outputs(body: &Value) -> Vec<String> {
+    let items = body["input"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    items
+        .iter()
+        .filter(|item| item["type"] == "function_call_output")
+        .map(|item| item["output"].to_string())
+        .collect()
+}
+
+/// Whether a model request is the safety review of an action, not a step of
+/// the turn.
+pub fn is_review(body: &Value) -> bool {
+    body["tools"].to_string().contains("permission_decision")
+}
+
+/// The reply that clears an action in the safety review.
+pub fn cleared() -> Vec<Value> {
+    tool(
+        "permission_decision",
+        json!({"risk":"low","decision":"clear","rationale":"explicit test request"}),
+    )
+}
+
+/// A fake model that runs `command` once and then answers with the output it saw.
+pub async fn running(command: &'static str) -> Model {
+    Model::start(move |_, body| {
+        if is_review(body) {
+            cleared()
+        } else if let Some(output) = tool_outputs(body).first() {
+            text(&format!("seen {output}"))
+        } else {
+            tool("exec_command", json!({"cmd":command,"login":false}))
+        }
+    })
+    .await
+}
+
+/// The requests of the turn itself, without the safety review's.
+pub fn turn_requests(model: &Model) -> Vec<Value> {
+    let requests = model.requests.lock().unwrap();
+    requests
+        .iter()
+        .filter(|(_, body)| !is_review(body))
+        .map(|(_, body)| body.clone())
+        .collect()
 }

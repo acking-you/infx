@@ -31,7 +31,7 @@ puts it.
 - **Prebuilt targets.** Linux GNU and macOS on x86_64/aarch64, and Windows
   x86_64 MSVC.
 
-INFX 0.2.0 links fx v0.0.23. The API is early and may change in future 0.x
+INFX 0.3.0 links fx v0.0.24. The API is early and may change in future 0.x
 releases.
 
 ## Quick start
@@ -40,7 +40,7 @@ Add the crate to your application. No repository preparation or Zig installation
 
 ```toml
 [dependencies]
-infx = "0.2.0"
+infx = "0.3.0"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
@@ -176,28 +176,30 @@ behavior, lifecycle details, and PowerShell instructions for eight applications:
 | [ACP service](https://github.com/acking-you/infx/blob/main/crates/infx/examples/acp.rs) | SDK-owned session shared over stdio and a listener |
 
 For a complete application, try [INFX Notebook](https://github.com/acking-you/infx/blob/main/examples/notebook/README.md). It
-resolves `infx = "0.2.0"` from crates.io, with no path dependency, reads real
+resolves `infx = "0.3.0"` from crates.io, with no path dependency, reads real
 Markdown notes through a Rust tool, streams cited answers, and restores
 conversations after a process restart.
 
-## Upgrading from 0.1
+## Upgrading from 0.2
 
-- ACP listener clients must send the listener's token first, and
-  `acp::bridge_stdio` takes it as a second argument.
-- `infx acp --connect` reads the token from `--token-file` or `INFX_ACP_TOKEN`
-  and refuses harness options such as `--workspace`.
-- `infx::Error` is `#[non_exhaustive]`; a prompt sent during another turn now
-  fails with `Error::TurnActive`.
-- Commands get `fxtool` by default, and new sessions go to fx's v2 store;
-  sessions saved by 0.1 still load.
+- A command the agent runs keeps the application's `HOME` and no longer gets
+  the harness's API key, base URL, or any variable with a provider prefix
+  such as `OPENAI_`.
+- `build` and `configure_provider` refuse a base URL that is not `https`, or
+  `http` on this machine, instead of sending the key elsewhere.
+- A command has no input, and its result starts with the exit code and keeps
+  both ends of a long output.
+- `Session::ask` puts one blank line between two agent messages of a turn.
+- `infx run` has new exit statuses, handles a signal by cancelling the turn,
+  and reads the prompt from standard input for `-`.
 
-[Upgrading](https://github.com/acking-you/infx/blob/main/docs/upgrading.md) lists the breaking and behavior changes, and the
-rename from Harnel.
+[Upgrading](https://github.com/acking-you/infx/blob/main/docs/upgrading.md) lists every breaking and behavior change, the
+changes from 0.1 to 0.2, and the rename from Harnel.
 
 ## Platforms
 
 Default builds need Rust 1.85 or newer and the platform linker. Cargo selects a
-precompiled fx v0.0.23 library for the target, checks its checksum and ABI, and
+precompiled fx v0.0.24 library for the target, checks its checksum and ABI, and
 links it statically; no Zig compiler, fx executable, or build-time download is
 involved.
 
@@ -220,7 +222,7 @@ Building fx from source with Zig 0.17.1 is an explicit option. See
 | [Providers and authentication](https://github.com/acking-you/infx/blob/main/docs/providers.md) | BYOK, Codex and Grok sign-in |
 | [The `infx` command](https://github.com/acking-you/infx/blob/main/docs/cli.md) | `infx run`, `infx acp`, options |
 | [Platforms and native builds](https://github.com/acking-you/infx/blob/main/docs/native-builds.md) | Targets, prebuilt and source builds |
-| [Upgrading](https://github.com/acking-you/infx/blob/main/docs/upgrading.md) | From 0.1, and from Harnel |
+| [Upgrading](https://github.com/acking-you/infx/blob/main/docs/upgrading.md) | From 0.2, from 0.1, and from Harnel |
 | [Design](https://github.com/acking-you/infx/blob/main/docs/design.md) | Why INFX exists, architecture, the name |
 | [Development and releases](https://github.com/acking-you/infx/blob/main/docs/development.md) | Checks, CI, releases |
 | [Logo and artwork](https://github.com/acking-you/infx/blob/main/docs/brand.md) | Mark, logos, banner, poster |

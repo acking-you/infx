@@ -15,6 +15,9 @@ pub fn builder() -> Result<Builder> {
         .model(required("INFX_MODEL")?)
         .base_url(required("INFX_BASE_URL")?)
         .api_key(required("INFX_API_KEY")?)
+        // A command the agent runs inherits this process's environment:
+        // blank the key's variable for it. fx has the key.
+        .env("INFX_API_KEY", "")
         .native_tools(false);
     if let Ok(path) = std::env::var("INFX_STATE_DIR") {
         builder = builder.state_dir(path);

@@ -23,6 +23,13 @@ Integration tests use the actual native library and local protocol fixtures.
 They cover model streaming, independent credentials, Rust tools, native shell
 execution, the permission mode, a turn's messages kept apart in `ask`, shared
 ACP/SDK sessions, cancellation, BYOK persistence, and Codex/Grok OAuth.
+`tests/commands.rs` covers what a command gets and gives back: the host's
+home and no credentials, no input, the exit status and both ends of a long
+output, and a bounded stream of output updates. `tests/code_mode.rs` covers
+`fxtool` and the hints that point a model to it, and `tests/native.rs` the
+refusal of a base URL fx will not use. `tests/host_process.rs` is its own
+host program (`harness = false`) and checks that the engine never starts it a
+second time.
 `tests/cli.rs` runs the `infx` binary: text and JSON output, the permission
 mode, a prompt from standard input, and the exit statuses of a wrong command
 line and a failed start; `tests/auth.rs` starts it on a subscription without a

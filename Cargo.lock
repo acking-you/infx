@@ -268,7 +268,7 @@ dependencies = [
 
 [[package]]
 name = "infx"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "getrandom 0.4.3",
  "infx-sys",
@@ -281,7 +281,7 @@ dependencies = [
 
 [[package]]
 name = "infx-native-aarch64-apple-darwin"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde_json",
  "sha2",
@@ -289,7 +289,7 @@ dependencies = [
 
 [[package]]
 name = "infx-native-aarch64-unknown-linux-gnu"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde_json",
  "sha2",
@@ -297,7 +297,7 @@ dependencies = [
 
 [[package]]
 name = "infx-native-x86_64-apple-darwin"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde_json",
  "sha2",
@@ -305,7 +305,7 @@ dependencies = [
 
 [[package]]
 name = "infx-native-x86_64-pc-windows-msvc"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde_json",
  "sha2",
@@ -313,7 +313,7 @@ dependencies = [
 
 [[package]]
 name = "infx-native-x86_64-unknown-linux-gnu"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde_json",
  "sha2",
@@ -321,7 +321,7 @@ dependencies = [
 
 [[package]]
 name = "infx-sys"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "infx-native-aarch64-apple-darwin",
  "infx-native-aarch64-unknown-linux-gnu",
