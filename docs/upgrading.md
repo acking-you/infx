@@ -1,10 +1,16 @@
 # Upgrading
 
-## After 0.2 (not yet released)
+## From 0.2 to 0.3
 
-These changes are in the repository and in no published release yet; 0.2.0
-from crates.io does not have them. The section will take the name of the
-release that carries them.
+INFX 0.3.0 links fx v0.0.24. It makes `infx run` usable from a script, keeps
+the harness's credentials and state directory from the commands the agent
+runs, and makes code mode something a model uses. The API is early and may
+change in future 0.x releases.
+
+```toml
+[dependencies]
+infx = "0.3.0"
+```
 
 ### Breaking changes
 

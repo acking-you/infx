@@ -6,7 +6,7 @@ streams an answer with filename citations. Saved conversations survive process
 restarts. An optional ACP listener exposes the same session while a turn runs.
 
 This is an independent Cargo application. Its manifest uses
-`infx = "0.2.0"` from crates.io, with no path dependency, patch, fx executable,
+`infx = "0.3.0"` from crates.io, with no path dependency, patch, fx executable,
 or Git submodule. Copy this directory anywhere and run it with Rust 1.85 or
 newer and your platform's normal Rust linker. INFX's default dependency
 includes the matching precompiled native library; Zig is unnecessary.

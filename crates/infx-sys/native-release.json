@@ -1,29 +1,29 @@
 {
   "schema_version": 1,
   "repository": "acking-you/fx",
-  "tag": "v0.0.23",
-  "revision": "d68b2b61ed143e7b256b198f256bba6cbca772b2",
+  "tag": "v0.0.24",
+  "revision": "ef62dd98322df5eebae61a7867857699a8be4217",
   "abi_version": 1,
   "targets": {
     "x86_64-unknown-linux-gnu": {
-      "archive_sha256": "78bd7682ab2edaa3d0233994bb947ba5619ddb1da580ace390e9fac54b79e418",
-      "library_sha256": "8dca61443ce132c87dc54e67c0301bedbd95755f62f157f635fe574e9308bf0b"
+      "archive_sha256": "1a9f2189989aa14e05e06350aeccf90a24332ebd09cdb9f531d90b49287cd3c3",
+      "library_sha256": "86de4eac6ff3f2cf179e1c31683bdae55e05440d61a3513dfd1c359fec3de7fb"
     },
     "aarch64-unknown-linux-gnu": {
-      "archive_sha256": "2bc1185eaa10311674e1522d0fc5ae64cfab61cbb65bd673a3b9ee7eb4e5ea24",
-      "library_sha256": "cfcdfbda246358f0cd1dcdbcfec21af7e09396f8ec0cfc26db96395f6e5fcbd6"
+      "archive_sha256": "067b13a745757baacf4c603a65082205272e0413b1780bc29034f25bad47c3dd",
+      "library_sha256": "354af989b81dfd017c7058b6ab78774fb2e74d231c06bb40a8425f9bb5f7b7b3"
     },
     "x86_64-apple-darwin": {
-      "archive_sha256": "6f65279d5eba4e5ab45a4d2a45c0921bc7ddc8ef13ec5af7ef66a3a94eddb056",
-      "library_sha256": "37af7eb210e14ce2d6f74c98ade7607cbdd73a6d06147eae088e3f118497c455"
+      "archive_sha256": "91cc4fce9e84093d89d6bdafb4110e52987ab047e947ef7b388e3f5eb07e2381",
+      "library_sha256": "282268eff6d32ec62b0850a7d2e80118298aa3cbb2a6ab92d54786ef4c5b4ee0"
     },
     "aarch64-apple-darwin": {
-      "archive_sha256": "487d5839682e40566d859b09d197f907320aa56a28371cd51b9bd79783600811",
-      "library_sha256": "0c54e4e0d306a09b1b9bc74b57e226c8f9b3a5ad82487219da91e5358ba67ba7"
+      "archive_sha256": "4cbac4d9cc89244141038998210a9bdb98baf53ab524aea191db317141056784",
+      "library_sha256": "56c549ca6e901b31db0afc34a1457823c044b5237974bec85cb18d8baf26e019"
     },
     "x86_64-pc-windows-msvc": {
-      "archive_sha256": "d9c8a5ce730d7194278f08fb20140caf8614a5a5b1ca91fc252ba21b65b3eb44",
-      "library_sha256": "d9c894edbd42e6a78800000db6ae279938536866d8160b1f167336702d9207c8"
+      "archive_sha256": "697d6f775f44ab73d32be5c7f84238e58d232f3fd1d1f1c44f0715a4cc44888c",
+      "library_sha256": "c8b6a295ecfa06a30366a4a78816275c9181167def60a1117c7437a3c426774d"
     }
   }
 }
