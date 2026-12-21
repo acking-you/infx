@@ -97,3 +97,13 @@ pub fn tool(name: &str, arguments: Value) -> Vec<Value> {
         completed(),
     ]
 }
+/// A reply that says `text` and then calls a tool, so the turn's next reply
+/// is a second agent message.
+pub fn text_then_tool(text: &str, name: &str, arguments: Value) -> Vec<Value> {
+    vec![
+        json!({"type":"response.output_text.delta","item_id":"answer_1","output_index":0,"content_index":0,"delta":text}),
+        json!({"type":"response.output_item.added","output_index":1,"item":{"type":"function_call","id":"item_1","call_id":"call_1","name":name}}),
+        json!({"type":"response.function_call_arguments.done","item_id":"item_1","call_id":"call_1","output_index":1,"arguments":arguments.to_string()}),
+        completed(),
+    ]
+}

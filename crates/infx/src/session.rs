@@ -1,4 +1,7 @@
+mod collect;
+
 use crate::{Error, Harness, Provider, Result};
+use collect::Collected;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -173,22 +176,12 @@ impl Harness {
     }
 }
 
-/// The most text `Session::ask` collects.
-const MAX_ANSWER: usize = 8 * 1024 * 1024;
-
-fn push_text(text: &mut String, chunk: &str) -> Result<()> {
-    if text.len() + chunk.len() > MAX_ANSWER {
-        return Err(Error::Invalid(
-            "collected answer exceeds 8 MiB; use streaming".into(),
-        ));
-    }
-    text.push_str(chunk);
-    Ok(())
-}
-
 impl Session {
-    /// Convenience interface that collects assistant text. Use `prompt` and
-    /// `Harness::subscribe` when the application needs streaming events.
+    /// Convenience interface that collects the text of the turn's agent
+    /// messages, with one blank line between two messages, such as the text
+    /// before a tool call and the text after it. Use `prompt`,
+    /// `Harness::subscribe` and [`MessageText`](crate::MessageText) when the
+    /// application needs streaming events.
     ///
     /// Text from an earlier turn on this session that is still ending is
     /// left out. If this subscriber misses events
@@ -203,101 +196,38 @@ impl Session {
             self.harness
                 .request_from("session/prompt", params, None, Some(queued), Some(answered));
         tokio::pin!(turn);
-        // Events numbered below `start` belong to an earlier turn. Until the
-        // prompt is queued the number is unknown, so this session's text
-        // waits in `early`, at most 8 MiB of it; the oldest goes first, as
-        // it is the earlier turn's.
-        let mut start = None;
-        // Once fx has answered, events from here on are a later turn's.
-        let mut end = u64::MAX;
-        let mut early: std::collections::VecDeque<(u64, String)> =
-            std::collections::VecDeque::new();
-        let mut early_bytes = 0;
-        let mut text = String::new();
+        let mut collected = Collected::new(&self.id);
         loop {
             tokio::select! {
                 biased;
-                queued = &mut started, if start.is_none() => {
-                    // A prompt never queued has no events of its own.
-                    let first = queued.map_or(u64::MAX, |queued| queued.sequence);
-                    start = Some(first);
-                    for (sequence, chunk) in early.drain(..) {
-                        if sequence >= first {
-                            push_text(&mut text, &chunk)?;
-                        }
-                    }
+                queued = &mut started, if collected.first.is_none() => {
+                    collected.queued(queued.map_or(u64::MAX, |queued| queued.sequence))?;
                 },
                 result = &mut turn => {
                     let turn: TurnResult = serde_json::from_value(result?)?;
-                    let first = match start {
+                    let first = match collected.first {
                         Some(first) => first,
                         None => started.try_recv().map_or(u64::MAX, |queued| queued.sequence),
                     };
                     // Events from `end` on came after fx's answer, so they
                     // belong to a later turn.
                     if let Ok(answered) = ended.try_recv() {
-                        end = answered;
+                        collected.end = answered;
                     }
-                    let turn_range = first..end;
-                    for (sequence, chunk) in early.drain(..) {
-                        if turn_range.contains(&sequence) {
-                            push_text(&mut text, &chunk)?;
-                        }
-                    }
-                    // A harness that closed right after answering has
-                    // nothing more to give; the answer stands.
-                    loop {
-                        match events.try_recv() {
-                            Ok(Some(event)) if event.sequence >= end => break,
-                            Ok(Some(event)) => self.collect_from(first, &mut text, &event)?,
-                            Ok(None) | Err(Error::Closed) => break,
-                            Err(error) => return Err(error),
-                        }
-                    }
+                    let text = collected.finish(first, &mut events)?;
                     return Ok(Answer { text, turn });
                 },
                 event = events.recv() => {
                     let event = event?;
                     if let Ok(answered) = ended.try_recv() {
-                        end = answered;
+                        collected.end = answered;
                     }
-                    if event.sequence >= end {
-                        continue;
-                    }
-                    match start {
-                        Some(first) => self.collect_from(first, &mut text, &event)?,
-                        None => if let Some(chunk) = self.chunk(&event).filter(|chunk| !chunk.is_empty()) {
-                            early_bytes += chunk.len();
-                            early.push_back((event.sequence, chunk.to_owned()));
-                            while early_bytes > MAX_ANSWER {
-                                let (_, dropped) = early.pop_front().unwrap();
-                                early_bytes -= dropped.len();
-                            }
-                        },
-                    }
+                    collected.event(&event)?;
                 },
             }
         }
     }
 
-    /// Collects `event`'s text if it is numbered `first` or later.
-    fn collect_from(&self, first: u64, text: &mut String, event: &crate::Event) -> Result<()> {
-        match self.chunk(event) {
-            Some(chunk) if event.sequence >= first => push_text(text, chunk),
-            _ => Ok(()),
-        }
-    }
-
-    /// The answer text `event` carries for this session, if any.
-    fn chunk<'a>(&self, event: &'a crate::Event) -> Option<&'a str> {
-        if event.params["sessionId"] == self.id
-            && event.params["update"]["sessionUpdate"] == "agent_message_chunk"
-        {
-            event.params["update"]["content"]["text"].as_str()
-        } else {
-            None
-        }
-    }
     pub fn id(&self) -> &str {
         &self.id
     }

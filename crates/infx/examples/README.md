@@ -29,7 +29,8 @@ $env:INFX_API_KEY = 'your-key'
 $env:INFX_MODEL = 'your-provider-model-id'
 ```
 
-Examples disable built-in filesystem and shell tools with `native_tools(false)`.
+Every example except `chat` disables built-in filesystem and shell tools with
+`native_tools(false)`.
 Without the shell tool, code mode (commands that call tools through `fxtool`)
 does not apply; [application tools and code mode](../../../docs/tools-and-code-mode.md)
 describes it.
@@ -42,6 +43,7 @@ down their harness after success or a request failure. No example prints API key
 | --- | --- | --- |
 | [embed](embed.rs) | `cargo run -p infx --example embed -- "Say hello"` | Builder, saved session handle, collected answer, shutdown |
 | [stream](stream.rs) | `cargo run -p infx --example stream -- "Explain Rust ownership"` | Subscribe before prompting, flush chunks, drain final events, Ctrl-C cancellation |
+| [chat](chat.rs) | `cargo run -p infx --example chat -- grok` | Turn-by-turn loop, built-in tools, approvals on the terminal, model selection, cancelling one turn |
 | [custom_tool](custom_tool.rs) | `cargo run -p infx --example custom_tool` | JSON schema, argument validation, read-only Rust callback, model/tool round trip |
 | [sessions](sessions.rs) | `cargo run -p infx --example sessions` | Persistent profile, session ID, loading, closing without deletion |
 | [provider](provider.rs) | `cargo run -p infx --example provider` | Persist and activate BYOK credentials, provider switching, shared SDK clone |
@@ -56,11 +58,45 @@ continues draining events until the native turn finishes. Windows also accepts
 Ctrl-Break. Dropping a prompt future cancels its turn too, but waiting for the
 reply gives the application an explicit stop reason.
 
+`stream` and `chat` print the text through `infx::MessageText`. A turn can
+hold several messages, such as the text before a tool call and the text after
+it, and fx sends them with no line break in between. `MessageText::push`
+returns each chunk after the line breaks that set two messages one blank line
+apart, which is the text `Session::ask` collects. Each turn gets a new
+`MessageText`.
+
 Subscribers use bounded queues. This example returns an error if it falls
 behind; a production UI may catch `Error::Lagged`, mark the transcript as
 incomplete, and continue receiving. A completed prompt can become ready while
 its final chunks are still queued, so always drain pending events before
 finishing the display.
+
+## Chat turn by turn
+
+`chat` reads one line at a time and runs each as a turn of one session, so
+later turns see the earlier ones. The answer goes to stdout; the prompt, tool
+progress, and approvals go to stderr. It takes `gateway` (the default, with the
+three variables from Setup), `codex`, or `grok`:
+
+```sh
+export INFX_STATE_DIR="$PWD/agent-state"
+cargo run -p infx --example oauth -- grok   # once, to sign in
+cargo run -p infx --example chat -- grok
+```
+
+A subscription needs only `INFX_STATE_DIR`; `INFX_MODEL` is optional there, and
+the example prints the models the account offers. `/model [ID]` and
+`/mode [ID]` show or select a session option, `/status` shows the provider and
+token usage, and `/quit`, the end of input, or Ctrl-C at the prompt ends the
+chat. Ctrl-C during a turn cancels that turn only. Other lines, fx commands
+such as `/compact` included, go to the agent.
+
+This agent has fx's file and shell tools, and the current directory is its
+workspace. The example selects the `ask` permission mode, so fx sends each
+action that needs approval to the example's `ClientHandler`, which lists the
+offered options and waits for a number; any other answer declines. Set
+`INFX_MODE` to `auto` for fx's own safety review instead, or to `full-access`
+to run every action unchecked.
 
 ## Application tools and permissions
 

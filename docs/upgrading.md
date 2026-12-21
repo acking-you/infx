@@ -1,5 +1,54 @@
 # Upgrading
 
+## After 0.2 (not yet released)
+
+These changes are in the repository and in no published release yet; 0.2.0
+from crates.io does not have them. The section will take the name of the
+release that carries them.
+
+### Breaking changes
+
+1. **`Session::ask` keeps a turn's messages apart.** `Answer.text` now has one
+   blank line between two agent messages of a turn, such as the text before a
+   tool call and the text after it. 0.2 glued them together, as fx sends them
+   with no line break in between. Code that parsed the glued text sees the
+   blank line. `infx run` prints the same text.
+2. **`infx run` exit statuses.** A wrong command line exits with 2, not 1. A
+   turn that did not end with stop reason `end_turn` no longer exits with 0:
+   it exits with 3 for `max_tokens` and `max_turn_requests` and with 1
+   otherwise. A run stopped by a signal exits with 130, not 1. See
+   [exit status](cli.md#exit-status).
+3. **A signal no longer ends `infx run` at once.** The CLI cancels the turn,
+   waits up to 10 seconds for fx's answer, prints the result, and shuts down,
+   which may take 10 seconds more. A second signal ends it at once. A
+   supervisor that kills the process sooner sees no result. The shutdown of
+   `infx acp` after a signal now has the same 10 seconds.
+4. **`infx run -` reads the prompt from standard input.** 0.2 sent the prompt
+   `-`.
+5. **`--provider codex` or `--provider grok` without `--model`** starts the
+   engine on the default provider and then switches to the subscription. 0.2
+   refused that command line with "no model is selected" unless a model was
+   saved for the provider. The switch needs the saved sign-in and the
+   provider's model list at the start, so a state directory that only has a
+   saved model no longer starts the CLI this way. With `--model` the engine
+   starts on the provider directly, as in 0.2.
+
+### Additions
+
+- **Permission mode.** `Builder::permission_mode(PermissionMode::...)` and
+  `infx --permission-mode <ask|auto|full-access>` set the mode every session
+  of a harness starts in, without saving it. `Builder::env("FX_PERMISSION_MODE", ...)`
+  still works; the builder option wins over it.
+- **`MessageText`** joins streamed `agent_message_chunk` text the way `ask`
+  does; the stream and chat examples print through it.
+- **`infx run --output json`** writes every event and one closing `result` or
+  `error` line as JSON Lines; see [output](cli.md#output).
+- **`infx run --timeout <SECONDS>`** cancels the turn and exits with 124.
+- **`infx --env <NAME=VALUE>`** sets a variable for the engine, as
+  `Builder::env` does. It is not for secrets.
+- A slow reader of `infx run` no longer ends the run: missed events are
+  reported and the turn goes on.
+
 ## From 0.1 to 0.2
 
 INFX 0.2.0 links fx v0.0.23. It adds code mode, and the ACP listener now

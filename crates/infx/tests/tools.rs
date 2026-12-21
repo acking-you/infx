@@ -1,6 +1,6 @@
 mod support;
 use infx::{
-    Harness, Result, json,
+    Harness, PermissionMode, Result, json,
     tool::{BoxFuture, Tool, ToolCall, ToolOutput, ToolSpec},
 };
 use std::{
@@ -149,6 +149,116 @@ async fn native_shell_executes_without_an_fx_process() {
     })
     .await
     .expect("native shell turn timed out");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ask_keeps_a_turns_messages_apart() {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let model = support::Model::start(|n, _| {
+            if n == 0 {
+                support::text_then_tool(
+                    "Checking the inventory.",
+                    "lookup_inventory",
+                    json!({"sku":"demo"}),
+                )
+            } else {
+                support::text("Seven in stock.")
+            }
+        })
+        .await;
+        let workspace = tempfile::tempdir().unwrap();
+        let harness = Harness::builder(workspace.path())
+            .native_tools(false)
+            .tool(Lookup(Arc::new(AtomicUsize::new(0))))
+            .model("openai/gpt-5")
+            .base_url(&model.url)
+            .api_key("test-key")
+            .build()
+            .await
+            .unwrap();
+        let answer = harness
+            .session()
+            .await
+            .unwrap()
+            .ask("Check inventory for demo")
+            .await
+            .unwrap();
+        // The text before the tool call and the text after it are two
+        // messages, which fx sends with no line break between them.
+        assert_eq!(answer.text, "Checking the inventory.\n\nSeven in stock.");
+        assert_eq!(answer.turn.stop_reason, "end_turn");
+        harness.shutdown().await.unwrap();
+    })
+    .await
+    .expect("two-message turn timed out");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn full_access_runs_a_command_without_a_review() {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let model = support::Model::start(|_, body| {
+            // A review would ask for this tool; answering it lets the turn
+            // end, so the test fails on the count below instead of hanging.
+            if body["tools"].to_string().contains("permission_decision") {
+                support::tool(
+                    "permission_decision",
+                    json!({"risk":"low","decision":"clear","rationale":"explicit test request"}),
+                )
+            } else if !body["input"].to_string().contains("function_call_output") {
+                support::tool(
+                    "exec_command",
+                    json!({"cmd":"echo infx-full-access","login":false}),
+                )
+            } else {
+                assert!(
+                    body["input"].to_string().contains("infx-full-access"),
+                    "missing shell output: {}",
+                    body["input"]
+                );
+                support::text("Shell completed")
+            }
+        })
+        .await;
+        let workspace = tempfile::tempdir().unwrap();
+        let harness = Harness::builder(workspace.path())
+            .permission_mode(PermissionMode::FullAccess)
+            .model("openai/gpt-5")
+            .base_url(&model.url)
+            .api_key("test-key")
+            .build()
+            .await
+            .unwrap();
+        let created = harness
+            .request(
+                "session/new",
+                json!({"cwd":harness.workspace(),"mcpServers":[]}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            created["modes"]["currentModeId"], "full-access",
+            "{created}"
+        );
+        let session = harness.session_handle(created["sessionId"].as_str().unwrap());
+        let turn = session
+            .prompt("Print infx-full-access with echo")
+            .await
+            .unwrap();
+        assert_eq!(turn.stop_reason, "end_turn");
+        {
+            let requests = model.requests.lock().unwrap();
+            assert!(
+                requests
+                    .iter()
+                    .all(|(_, body)| !body["tools"].to_string().contains("permission_decision")),
+                "a reviewer request was made in full-access mode"
+            );
+            assert_eq!(requests.len(), 2);
+        }
+        harness.shutdown().await.unwrap();
+    })
+    .await
+    .expect("full-access turn timed out");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
