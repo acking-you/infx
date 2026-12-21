@@ -14,10 +14,10 @@
 - The README and notebook guide explain how to keep using an existing
   `.harnel-state` profile with `INFX_STATE_DIR`.
 
-The published 0.3.0 crates contain fx v0.0.24 (revision `ef62dd98`), which the
-repository's release lock and submodule pin; see **INFX 0.3.0** below. The
-0.2.0 crates contain fx v0.0.23 (revision `d68b2b61`), and the 0.1.0 crates
-fx v0.0.10.
+The published 0.3.1 crates contain fx v0.0.25 (revision `3d0e622b`), which the
+repository's release lock and submodule pin; see **INFX 0.3.1** below. The
+0.3.0 crates contain fx v0.0.24 (revision `ef62dd98`), the 0.2.0 crates
+fx v0.0.23 (revision `d68b2b61`), and the 0.1.0 crates fx v0.0.10.
 
 ## Publication
 
@@ -229,3 +229,36 @@ Verification and publication ran with the official Rust 1.100.1 toolchain.
 The notebook depends on `infx = "0.3.0"` and builds from crates.io. The GitHub
 release is
 [INFX 0.3.0](https://github.com/acking-you/infx/releases/tag/v0.3.0).
+
+## INFX 0.3.1
+
+The seven `infx` 0.3.1 crates were published to crates.io on December 21, 2026
+(UTC), with maintainer authorization, from revision `0922d91`, which the
+`v0.3.1` tag names. They link fx v0.0.25 (revision `3d0e622b`), and source
+builds use Zig 0.17.1.
+
+The release adds `Builder::retry_budget` and lets a `gateway` harness name
+the model of its command reviews with `FX_REVIEW_MODEL` (#22). A model
+request that keeps failing now ends its turn after five minutes by default,
+which 0.3.0 resent until the turn was cancelled; nothing in the Rust API
+breaks, hence the patch version.
+
+- fx pull requests acking-you/fx#59 and acking-you/fx#60 each passed CI and
+  were squash-merged into `byok`. The release commit `3d0e622b` went on top,
+  and the fx Release workflow ran the whole CI on the two together, built the
+  five libfx archives, and tagged `v0.0.25` (run 50843609832) before the
+  parent's lock moved. The archive checksums in the release lock match the
+  `.sha256` files of that release.
+- Parent CI passed on all five targets for `0922d91`, in prebuilt, source, and
+  packaged-consumer jobs (run 50853845239), and before the merge for the pull
+  request's head, which has the same tree (run 50850159698).
+- `verify-packages.py --source-build` passed on that tree before publication,
+  from a detached worktree outside the main checkout.
+- After publication, `verify-registry.py` passed on aarch64 macOS, and
+  **Published crate verification** passed on all five targets (run
+  50856925927).
+
+Verification and publication ran with the official Rust 1.100.1 toolchain.
+The notebook depends on `infx = "0.3.1"` and builds from crates.io. The GitHub
+release is
+[INFX 0.3.1](https://github.com/acking-you/infx/releases/tag/v0.3.1).
